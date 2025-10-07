@@ -90,10 +90,18 @@ class VitsAdapter(BaseOnnxAdapter):
         outputs: List[np.ndarray],
         request: AdapterSynthesisRequest,
     ) -> AdapterSynthesisResult:
-        """Extract audio waveform from VITS ONNX outputs."""
+        """Extract audio waveform from VITS ONNX outputs.
+
+        Some phoonnx exports emit a second output tensor with per-phoneme
+        sample counts (used for alignment). When present, it is exposed via
+        ``AdapterSynthesisResult.extras["phoneme_id_samples"]``.
+        """
         # VITS returns a single output tensor — squeeze to 1-D
         audio = outputs[0].squeeze()
-        return AdapterSynthesisResult(audio=audio)
+        extras: Dict[str, Any] = {}
+        if len(outputs) > 1 and outputs[1] is not None:
+            extras["phoneme_id_samples"] = outputs[1].squeeze()
+        return AdapterSynthesisResult(audio=audio, extras=extras)
 
     def default_params(self) -> Dict[str, float]:
         return {
