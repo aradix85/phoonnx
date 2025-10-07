@@ -434,6 +434,9 @@ class TTSVoice:
                     ids_to_check: List[int] = [expected_id]
 
                     if phoneme != eos_token:
+                        # TODO - handle models without padding
+                        #  some models trained directly on graphemes (eg. using coqui) may not have padding at all
+                        #  low-priority since only affects models not trained with phoonnx/piper
                         ids_to_check.append(pad_id)
 
                     start_phoneme_id_idx = phoneme_id_idx
