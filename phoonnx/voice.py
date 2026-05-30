@@ -386,11 +386,14 @@ class TTSVoice:
         sentence_phonemes = self.phonemize(text)
         LOG.debug("phonemes=%s", sentence_phonemes)
 
-        pad_token = self.config.pad_token or DEFAULT_PAD_TOKEN
-        bos_token = self.config.bos_token or DEFAULT_BOS_TOKEN
-        eos_token = self.config.eos_token or DEFAULT_EOS_TOKEN
-
-        pad_id = self.config.phoneme_id_map.get(pad_token, 0)
+        # Ids for special tokens — used by the alignment reconstruction below.
+        # These live in the tokenizer, not in VoiceConfig, so read them once here.
+        _tok = self.config.tokenizer
+        _vocab = _tok.vocabulary
+        _idx2char: dict = _vocab.idx2char
+        _blank_id: int = _tok.blank_id
+        _bos_id: int = _vocab.bos_id
+        _eos_id: int = _vocab.eos_id
 
         for phonemes in sentence_phonemes:
             if not phonemes:
@@ -423,51 +426,28 @@ class TTSVoice:
 
             phoneme_alignments: Optional[list[PhonemeAlignment]] = None
             if phoneme_id_samples is not None and len(phoneme_id_samples) == len(phoneme_ids):
-                phoneme_id_idx = 0
-                phoneme_alignments = []
-                alignment_failed = False
-                token_seq = [bos_token] + phonemes + [eos_token]
-
-                for phoneme in token_seq:
-                    expected_id = self.config.phoneme_id_map.get(phoneme, [])
-
-                    ids_to_check: List[int] = [expected_id]
-
-                    if phoneme != eos_token:
-                        # TODO - handle models without padding
-                        #  some models trained directly on graphemes (eg. using coqui) may not have padding at all
-                        #  low-priority since only affects models not trained with phoonnx/piper
-                        ids_to_check.append(pad_id)
-
-                    start_phoneme_id_idx = phoneme_id_idx
-                    for phoneme_id in ids_to_check:
-                        if phoneme_id_idx >= len(phoneme_ids):
-                            # Ran out of phoneme ids
-                            alignment_failed = True
-                            break
-
-                        if phoneme_id != phoneme_ids[phoneme_id_idx]:
-                            # Bad alignment
-                            alignment_failed = True
-                            break
-
-                        phoneme_id_idx += 1
-
-                    if alignment_failed:
-                        break
-
-                    phoneme_alignments.append(
-                        PhonemeAlignment(
-                            phoneme=phoneme,
-                            num_samples=sum(
-                                phoneme_id_samples[start_phoneme_id_idx:phoneme_id_idx]
-                            ),
-                        )
-                    )
-
-                if alignment_failed:
-                    phoneme_alignments = None
-                    LOG.debug("Phoneme alignment failed")
+                # Walk phoneme_ids + per-id sample counts together.
+                # Blank/bos durations are absorbed forward into the next real phoneme.
+                # Eos duration is absorbed backward into the last real phoneme.
+                # This works regardless of the tokenizer's blank_at_start/end settings.
+                alignments: List[PhonemeAlignment] = []
+                pending: int = 0
+                for pid, n_samples in zip(phoneme_ids, phoneme_id_samples.tolist()):
+                    if pid == _bos_id or pid == _blank_id:
+                        pending += n_samples
+                    elif pid == _eos_id:
+                        if alignments:
+                            prev = alignments[-1]
+                            alignments[-1] = PhonemeAlignment(prev.phoneme, prev.num_samples + n_samples)
+                    else:
+                        token = _idx2char.get(pid, "?")
+                        alignments.append(PhonemeAlignment(token, pending + n_samples))
+                        pending = 0
+                # Absorb any leftover pending (e.g. leading blank with no following phoneme)
+                if pending and alignments:
+                    prev = alignments[-1]
+                    alignments[-1] = PhonemeAlignment(prev.phoneme, prev.num_samples + pending)
+                phoneme_alignments = alignments or None
 
             yield AudioChunk(
                 sample_rate=self.config.sample_rate,
