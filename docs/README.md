@@ -9,6 +9,7 @@
 - **Multi-engine support** — load voices from Piper, Mimic3, Coqui, Transformers, and native phoonnx format
 - **Zero-shot voice cloning** — clone a voice from a short reference clip (YourTTS, StyleTTS2, ZipVoice)
 - **Voice manager** — download and cache models from HuggingFace and other sources
+- **Phoneme alignment** — optional per-phoneme timing for visemes, lip-sync, and karaoke
 - **Training pipeline** — preprocess datasets and train new VITS voices (`phoonnx_train`)
 - **OVOS plugin** — drop-in TTS plugin for the OpenVoiceOS / Mycroft ecosystem
 
@@ -45,6 +46,7 @@ with wave.open("output.wav", "wb") as wav_file:
 - [Installation](installation.md)
 - [Usage Guide](usage.md)
 - [Voice Cloning](cloning.md)
+- [Phoneme Alignment](alignment.md)
 - [Voice Manager](voice_manager.md)
 - [Phonemizers](phonemizers.md)
 - [Configuration Reference](configuration.md)
