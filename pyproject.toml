@@ -46,6 +46,8 @@ train = [
     "numpy>=1.19.0,<2",
     "pytorch-lightning<2.0",
     "torch>=1.11.0,<2",
+    "einops>=0.6,<1",  # Mixer-TTS
+    "numba>=0.57",     # Mixer-TTS aligner
 ]
 ar = ["epitran"]
 ca = ["epitran"]

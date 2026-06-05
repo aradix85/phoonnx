@@ -75,6 +75,28 @@ inverts the natural-log mel) as a no-model-file fallback. See
 > Do not confuse it with ``alvocat-vocos-22khz`` — that is Vocos *finetuned on
 > Catalan* (for the Matxa voices) and is a different mel domain.
 
+## Training
+
+Mixer-TTS training lives in ``phoonnx_train/mixertts/`` as a Lightning module
+(``MixerTTSModel``) wrapping the model's own training forward + ``_metrics``
+(mel / duration / pitch / energy / CTC / binarization losses with an unsupervised
+aligner) and an optional LSGAN ``PatchDiscriminator`` for mel naturalness — manual
+optimization with a generator + discriminator optimizer, following
+nipponjo/mixer-tts-pytorch.
+
+```bash
+python -m phoonnx_train.mixertts.train \
+    --dataset-dir /path/to/dataset \   # wavs/, metadata.txt, pitch/
+    --quality medium \                 # x-low=1.74M / medium=3.17M / high=20.6M
+    --train-gan --batch-size 16 --max-epochs 1000
+```
+
+Needs the ``train`` extra (``pip install phoonnx[train]``): adds ``einops`` and
+``numba`` (the aligner) on top of torch / lightning / librosa. A trained
+checkpoint exports to ONNX with the same path as the mirrored voices (the
+inference contract above). Convergence needs a preprocessed dataset (mel + pitch)
+and a GPU.
+
 ## References
 
 - [Mixer-TTS paper](https://arxiv.org/abs/2110.03584) · [nipponjo/mixer-tts-pytorch](https://github.com/nipponjo/mixer-tts-pytorch)
