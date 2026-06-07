@@ -351,7 +351,10 @@ class TTSVoice:
             Iterable[AudioChunk]: An iterable that yields one AudioChunk per synthesized sentence. Each AudioChunk contains a float32 audio array, sample rate taken from the voice config, 2-byte sample width, and 1 channel.
         """
         if syn_config is None:
-            syn_config = SynthesisConfig()
+            # carry the voice's own diacritizer-model choice (from its config) so it
+            # applies by default; an explicit syn_config still overrides it.
+            syn_config = SynthesisConfig(
+                diacritizer_model=getattr(self.config, "diacritizer_model", "rawi-ensemble"))
 
         LOG.debug("text=%s", text)
 
@@ -360,7 +363,9 @@ class TTSVoice:
             text = self.phonetic_spellings.apply(text)
 
         if syn_config.add_diacritics:
-            text = self.phonemizer.add_diacritics(text, self.config.lang_code)
+            text = self.phonemizer.add_diacritics(
+                text, self.config.lang_code,
+                model=syn_config.diacritizer_model)
             LOG.debug("text+diacritics=%s", text)
 
         # All phonemization goes through the unified self.phonemize method

@@ -135,6 +135,8 @@ class VoiceConfig:
     noise_scale: float = DEFAULT_NOISE_SCALE
     noise_w_scale: float = DEFAULT_NOISE_W_SCALE
     add_diacritics: bool = None # arabic and hebrew
+    # diacritizer model name (for languages that need one — e.g. Arabic uses text2tashkeel models like "rawi-ensemble")
+    diacritizer_model: str = "rawi-ensemble"
 
     # tokenization settings
     tokenizer: Optional[TTSTokenizer] = None
@@ -278,6 +280,7 @@ class VoiceConfig:
         phoneme_type = phoneme_type or config.get("phoneme_type")
         alphabet = alphabet or config.get("alphabet")
         diacritics = False
+        ar_diacritizer_model = "rawi-ensemble"
 
         if VoiceConfig.is_phoonnx(config):
             engine = engine or config.get("engine") or Engine.PHOONNX
@@ -286,6 +289,7 @@ class VoiceConfig:
             phoneme_type = phoneme_type or config.get("phoneme_type", PhonemeType.ESPEAK)
             alphabet = alphabet or Alphabet(config.get("alphabet", "ipa"))
             diacritics = config.get("inference", {}).get("add_diacritics", True)
+            ar_diacritizer_model = config.get("inference", {}).get("diacritizer_model", "rawi-ensemble")
 
             # Preserve the model's own special tokens when present (a native
             # config may use any pad/blank/bos/eos); fall back to phoonnx defaults.
@@ -428,6 +432,7 @@ class VoiceConfig:
             length_scale=inference.get("length_scale", DEFAULT_LENGTH_SCALE),
             noise_w_scale=inference.get("noise_w", DEFAULT_NOISE_W_SCALE),
             add_diacritics=diacritics,
+            diacritizer_model=ar_diacritizer_model,
             lang_code=lang_code,
             alphabet=Alphabet(alphabet) if isinstance(alphabet, str) else alphabet,
             engine=Engine(engine) if isinstance(engine, str) else engine,
@@ -479,6 +484,7 @@ class VoiceConfig:
             "lang_id_map": dict(self.lang_id_map or {}),
             "phonemizer_model": self.phonemizer_model,
             "add_diacritics": self.add_diacritics,
+            "diacritizer_model": self.diacritizer_model,
             "inference": {
                 "noise_scale": self.noise_scale,
                 "length_scale": self.length_scale,
@@ -543,6 +549,9 @@ class SynthesisConfig:
 
     """for arabic and hebrew models"""
     add_diacritics: bool = True
+
+    # diacritizer model name (for languages that need one — e.g. Arabic uses text2tashkeel models like "rawi-ensemble")
+    diacritizer_model: str = "rawi-ensemble"
 
     # Engine-specific per-call params (d_factor, p_factor, e_factor, …)
     extra_params: Dict[str, Any] = field(default_factory=dict)
