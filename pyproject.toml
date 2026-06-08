@@ -67,6 +67,7 @@ sv = ["epitran"]
 sw = ["epitran"]
 vi = ["epitran", "gruut[vi]>=2.3.0,<3.0", "misaki[vi]", "spacy>=3.7"]
 zh = ["epitran", "gruut[zh]>=2.3.0,<3.0", "misaki[zh]", "spacy>=3.7"]
+cjk = ["pykakasi==2.3.0", "spacy-pkuseg"]
 
 # runtime deps for zero-shot voice cloning (reference loading + resampling)
 cloning = ["soundfile", "scipy"]
@@ -80,6 +81,7 @@ all = [
     "spacy>=3.7",
     "pycotovia>=0.1.0",
     "soundfile", "scipy",
+    "pykakasi==2.3.0", "spacy-pkuseg",
 ]
 
 [tool.setuptools.dynamic]

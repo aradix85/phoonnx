@@ -18,7 +18,8 @@ import numpy as np
 import onnxruntime
 from langcodes import closest_match
 
-from phoonnx.config import PhonemeType, VoiceConfig, SynthesisConfig, get_phonemizer
+from phoonnx.config import PhonemeType, VoiceConfig, SynthesisConfig, Alphabet, get_phonemizer
+from phoonnx.alphabet_convert import convert as alphabet_convert
 from phoonnx.engines import detect_engine, get_adapter
 from phoonnx.engines.base import (
     AdapterSynthesisRequest,
@@ -363,8 +364,38 @@ class TTSVoice:
             text = self.phonemizer.add_diacritics(text, self.config.lang_code)
             LOG.debug("text+diacritics=%s", text)
 
-        # All phonemization goes through the unified self.phonemize method
-        sentence_phonemes = self.phonemize(text)
+        # Unified alphabet conversion: phonemizes, script-converts, or
+        # no-ops according to the (src, tgt) alphabet pair.
+        src_alphabet = (syn_config.alphabet
+                        if syn_config.alphabet is not None
+                        else Alphabet.GRAPHEMES)
+        tgt_alphabet = self.config.alphabet
+
+        if src_alphabet == tgt_alphabet:
+            # No conversion needed — split into sentence chunks as before.
+            sentence_phonemes = self.phonemize(text)
+        else:
+            converted = alphabet_convert(
+                text,
+                lang=self.config.lang_code,
+                src=src_alphabet,
+                tgt=tgt_alphabet,
+                phoneme_type=self.config.phoneme_type,
+            )
+            if isinstance(converted, list):
+                # PhonemizedChunks returned by phonemization edge
+                sentence_phonemes = converted
+                # Apply the same [[phoneme-block]] inline-phoneme handling
+                # that self.phonemize() applies, if the text contains blocks.
+                if _PHONEME_BLOCK_PATTERN.search(text):
+                    sentence_phonemes = self.phonemize(text)
+            else:
+                # Script-converted string — split into single-char token lists
+                # per sentence (same shape as PhonemizedChunks).
+                from phoonnx.phonemizers.base import BasePhonemizer
+                chunks = BasePhonemizer.chunk_text(converted)
+                sentence_phonemes = [[c for c in chunk] for chunk, _, _ in chunks if chunk]
+
         LOG.debug("phonemes=%s", sentence_phonemes)
         all_phoneme_ids_for_synthesis = [
             self.phonemes_to_ids(phonemes) for phonemes in sentence_phonemes if phonemes
