@@ -28,6 +28,7 @@ class Engine(str, Enum):
     STYLETTS2 = "styletts2"  # StyleTTS2 / Kokoro end-to-end (tokens + style -> wav)
     YOURTTS = "yourtts"  # multilingual VITS conditioned on a speaker d-vector (cloning)
     ZIPVOICE = "zipvoice"  # flow-matching, in-context cloning (iterative ODE loop)
+    VOSK = "vosk"  # alphacep vosk-tts: VITS + dictionary/rule Russian g2p
 
 
 class Alphabet(str, Enum):
@@ -49,6 +50,7 @@ class Alphabet(str, Enum):
     COTOVIA = "cotovia" # gl
     HANZI = "hanzi" # zh
     BUCKWALTER = "buckwalter" # ar
+    VOSK = "vosk" # ru (alphacep vosk-tts phoneme inventory: a0, bj, sch, …)
 
 
 
@@ -92,6 +94,7 @@ class PhonemeType(str, Enum):
     PYPINYIN = "pypinyin" # chinese
     XPINYIN = "xpinyin" # chinese
     JIEBA = "jieba" # chinese  (not a real phonemizer!)
+    VOSK = "vosk" # russian (alphacep vosk-tts dictionary + rule-based g2p)
 
 
 @dataclass
@@ -229,6 +232,25 @@ class VoiceConfig:
         return True
 
     @staticmethod
+    def is_vosk(config: dict[str, Any]) -> bool:
+        # alphacep vosk-tts voices ship a piper-shaped config (list-valued
+        # phoneme_id_map, an "espeak" stanza) but *no* "phoneme_type" key, and
+        # their phoneme inventory is the romanised-Russian set (a0/a1/bj/sch…).
+        # That inventory is the reliable signature.
+        engine = config.get("engine")
+        if engine in ("vosk", Engine.VOSK, Engine.VOSK.value):
+            return True
+        pid = config.get("phoneme_id_map")
+        if not isinstance(pid, dict) or not pid:
+            return False
+        # an explicitly declared non-vosk engine wins over shape-sniffing
+        if engine:
+            return False
+        # vosk phonemes are stress-marked vowels + palatalised consonants;
+        # require a couple of inventory-specific markers absent from IPA/espeak.
+        return "a0" in pid and "sch" in pid
+
+    @staticmethod
     def is_coqui_vits(config: dict[str, Any]) -> bool:
         # coqui vits grapheme models include a "characters" section with token info
         if "characters" not in config or not isinstance(config["characters"], dict):
@@ -295,6 +317,21 @@ class VoiceConfig:
             config["eos"] = config.get("eos") or DEFAULT_EOS_TOKEN
 
             tokenizer = TTSTokenizer.from_phoonnx_config(config)
+
+        # alphacep vosk-tts: piper-shaped VITS with a dictionary/rule Russian g2p
+        elif VoiceConfig.is_vosk(config):
+            engine = engine or config.get("engine") or Engine.VOSK
+            lang_code = lang_code or config.get("lang_code") or "ru"
+            phoneme_type = phoneme_type or PhonemeType.VOSK
+            alphabet = alphabet or Alphabet.VOSK
+
+            # fixed special tokens (ids 0/1/2 in every vosk phoneme_id_map)
+            config["pad"] = DEFAULT_PAD_TOKEN
+            config["blank"] = DEFAULT_BLANK_TOKEN
+            config["bos"] = DEFAULT_BOS_TOKEN
+            config["eos"] = DEFAULT_EOS_TOKEN
+
+            tokenizer = TTSTokenizer.from_vosk_config(config)
 
         # check if model was trained for PiperTTS
         elif VoiceConfig.is_piper(config):
@@ -574,7 +611,7 @@ def get_phonemizer(phoneme_type: PhonemeType,
                        MisakiKoPhonemizer, MisakiViPhonemizer,
                        KoG2PPhonemizer, PypinyinPhonemizer, PyKakasiPhonemizer, CotoviaPhonemizer,
                        AhoTTSPhonemizer, CutletPhonemizer, PhonikudPhonemizer, VIPhonemePhonemizer,
-                       XpinyinPhonemizer, UnicodeCodepointPhonemizer, JiebaPhonemizer)
+                       XpinyinPhonemizer, UnicodeCodepointPhonemizer, JiebaPhonemizer, VoskPhonemizer)
     if phoneme_type == PhonemeType.ESPEAK:
         phonemizer = EspeakPhonemizer()
     elif phoneme_type == PhonemeType.BYT5:
@@ -635,6 +672,10 @@ def get_phonemizer(phoneme_type: PhonemeType,
         phonemizer = XpinyinPhonemizer(alphabet=alphabet)
     elif phoneme_type == PhonemeType.JIEBA:
         phonemizer = JiebaPhonemizer()
+    elif phoneme_type == PhonemeType.VOSK:
+        # `model` is the voice's phonemizer_model: the path to the shipped
+        # vosk `dictionary` file (optional — rules cover OOV words).
+        phonemizer = VoskPhonemizer(model=model, alphabet=alphabet)
     elif phoneme_type == PhonemeType.G2PC:
         phonemizer = G2pCPhonemizer(alphabet=alphabet)
     elif phoneme_type == PhonemeType.G2PM:

@@ -128,6 +128,8 @@ def _register_builtins() -> None:
     # a distinctive metadata + wav/durations output signature — check it first.
     register_engine("optispeech", OptiSpeechAdapter, detect_priority=35)
     register_engine("vits", VitsAdapter, detect_priority=50)
+    # alphacep vosk-tts voices are VITS exports (input/input_lengths/scales[/sid])
+    register_engine("vosk", VitsAdapter, detect_priority=49)
     register_engine("matcha", MatchaAdapter, detect_priority=40)
     register_engine("glowtts", GlowTTSAdapter, detect_priority=42)
     register_engine("mixertts", MixerTTSAdapter, detect_priority=36)

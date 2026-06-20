@@ -57,7 +57,13 @@ class TTSModelInfo:
             VoiceConfig: The loaded and normalized voice configuration instance.
         """
         if not self._config:
-            if self.config_url:
+            if self.is_zip:
+                # vosk-tts ships model.onnx + config.json + dictionary in one zip;
+                # extraction also points phonemizer_model at the dictionary file
+                self._ensure_extracted()
+                with open(self.voice_path / "model.json", "r", encoding="utf-8") as f:
+                    config = json.load(f)
+            elif self.config_url:
                 config = self.download_config()
                 # HACK: seen in some published piper voices
                 # "es_MX-ald-medium"
@@ -231,17 +237,66 @@ class TTSModelInfo:
         with open(tokens_path, "r", encoding="utf-8") as f:
             return f.read()
 
+    @property
+    def is_zip(self) -> bool:
+        """True for voices distributed as a single .zip archive (vosk-tts)."""
+        return bool(self.model_url) and self.model_url.endswith(".zip")
+
+    def _ensure_extracted(self) -> None:
+        """
+        Download a zip-packaged voice once and extract its members into the
+        voice cache: ``model.onnx`` as-is, ``config.json`` as ``model.json``,
+        and an optional ``dictionary`` (whose path becomes ``phonemizer_model``).
+        """
+        import zipfile
+
+        model_path = self.voice_path / "model.onnx"
+        config_path = self.voice_path / "model.json"
+        dict_path = self.voice_path / "dictionary"
+
+        if not (model_path.is_file() and config_path.is_file()):
+            zip_path = self.voice_path / "model.zip"
+            if not zip_path.is_file():
+                with requests.get(self.model_url, timeout=300, stream=True) as r:
+                    r.raise_for_status()
+                    with open(zip_path, "wb") as f:
+                        for chunk in r.iter_content(chunk_size=8192):
+                            if chunk:
+                                f.write(chunk)
+            with zipfile.ZipFile(zip_path) as zf:
+                for member in zf.namelist():
+                    name = os.path.basename(member)
+                    if name == "model.onnx":
+                        with zf.open(member) as src, open(model_path, "wb") as dst:
+                            dst.write(src.read())
+                    elif name == "config.json":
+                        with zf.open(member) as src:
+                            cfg = json.load(src)
+                        with open(config_path, "w", encoding="utf-8") as f:
+                            json.dump(cfg, f, ensure_ascii=False, indent=4)
+                    elif name == "dictionary":
+                        with zf.open(member) as src, open(dict_path, "wb") as dst:
+                            dst.write(src.read())
+            zip_path.unlink(missing_ok=True)
+
+        # the shipped pronunciation dictionary drives the vosk phonemizer
+        if dict_path.is_file() and not self.phonemizer_model:
+            self.phonemizer_model = str(dict_path)
+
     def download_model(self):
         """
         Download the ONNX model file for this voice into the voice cache directory if it does not already exist.
-        
+
         Saves the remote file as voice_path / "model.onnx" in binary mode.
-        
+
         Raises:
             requests.HTTPError: if the HTTP response indicates an error status.
             requests.RequestException: on network-related errors during download.
             OSError: on filesystem errors while writing the file.
         """
+        if self.is_zip:
+            self._ensure_extracted()
+            return
         model_path = self.voice_path / "model.onnx"
         if not model_path.is_file():
             with requests.get(self.model_url, timeout=120, stream=True) as r:
@@ -365,6 +420,14 @@ class TTSModelInfo:
                               alphabet_str=self.config.alphabet,
                               engine_params=self.engine_params() or None,
                               phonemes_txt=str(tokens_path) if self.tokens_url else None)
+        # vosk voices ship a pronunciation dictionary inside the zip; the
+        # config.json never references it, so wire its path into the phonemizer.
+        dict_path = self.voice_path / "dictionary"
+        if voice.config.phoneme_type == PhonemeType.VOSK and dict_path.is_file():
+            voice.config.phonemizer_model = str(dict_path)
+            voice.phonemizer = get_phonemizer(voice.config.phoneme_type,
+                                              alphabet=voice.config.alphabet,
+                                              model=str(dict_path))
         # override phoneme_type, if config.json is wrong
         if self.phoneme_type != voice.config.phoneme_type or self.alphabet != voice.config.alphabet:
             voice.phoneme_type = self.phoneme_type
@@ -511,6 +574,7 @@ class TTSModelManager:
         self.cache.update(JsonStorage(str(base_path / "styletts2.json")))
         self.cache.update(JsonStorage(str(base_path / "coqui_vits.json")))
         self.cache.update(JsonStorage(str(base_path / "BSC.json")))
+        self.cache.update(JsonStorage(str(base_path / "vosk.json")))
         self.voices = {}
         for voice_id, voice_dict in self.cache.items():
             try:

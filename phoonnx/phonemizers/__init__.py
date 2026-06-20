@@ -11,6 +11,7 @@ from phoonnx.phonemizers.fa import PersianPhonemizer
 from phoonnx.phonemizers.pt import TugaphonePhonemizer
 from phoonnx.phonemizers.ja import PyKakasiPhonemizer, CutletPhonemizer, OpenJTaklPhonemizer
 from phoonnx.phonemizers.ko import KoG2PPhonemizer, G2PKPhonemizer
+from phoonnx.phonemizers.ru import VoskPhonemizer
 from phoonnx.phonemizers.zh import (G2pCPhonemizer, G2pMPhonemizer, PypinyinPhonemizer,
                                     XpinyinPhonemizer, JiebaPhonemizer)
 from phoonnx.phonemizers.mul import (EspeakPhonemizer, EpitranPhonemizer, MisakiPhonemizer, GoruutPhonemizer,
@@ -46,6 +47,7 @@ Phonemizer = Union[
     PhonikudPhonemizer,
     CotoviaPhonemizer,
     AhoTTSPhonemizer,
+    VoskPhonemizer,
     MantoqPhonemizer,
     GraphemePhonemizer,
     OpenPhonemizer,

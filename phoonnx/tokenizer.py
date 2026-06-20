@@ -253,6 +253,26 @@ class Vocabulary:
         return Vocabulary(char2idx=char2idx, pad=pad, eos=eos, bos=bos, blank=blank)
 
     @staticmethod
+    def from_vosk_config(cfg: Dict[str, Any]) -> 'Vocabulary':
+        """
+        Build a Vocabulary from an alphacep vosk-tts ``config.json``.
+
+        Vosk uses the piper layout (``phoneme_id_map`` values are ``[id, …]``
+        lists) but older voices may store a bare int; both are handled. Special
+        tokens are fixed: ``_`` (pad/blank, id 0), ``^`` (bos), ``$`` (eos).
+        """
+        def _id(v: Any) -> int:
+            return v[0] if isinstance(v, (list, tuple)) else v
+
+        char2idx: Dict[str, int] = {char: _id(idx) for char, idx
+                                    in cfg.get("phoneme_id_map", {}).items()}
+        return Vocabulary(char2idx=char2idx,
+                          pad=cfg.get("pad") or DEFAULT_PAD_TOKEN,
+                          eos=cfg.get("eos") or DEFAULT_EOS_TOKEN,
+                          bos=cfg.get("bos") or DEFAULT_BOS_TOKEN,
+                          blank=cfg.get("blank") or DEFAULT_BLANK_TOKEN)
+
+    @staticmethod
     def from_mimic3_config(cfg: Dict[str, Any], tokens_txt: str) -> 'Vocabulary':
         """
         Build a Vocabulary from a Mimic3 configuration dictionary and the contents of a tokens.txt file.
@@ -444,6 +464,11 @@ class TTSTokenizer:
     use_eos_bos: bool
     blank_at_end: bool
     blank_at_start: bool
+    fold_compounds: bool = True
+    """Greedily merge adjacent characters into multi-char vocabulary keys
+    (mimic3 dipthongs). Must be ``False`` when the input is already a list of
+    complete phoneme tokens (e.g. vosk), where merging would corrupt genuine
+    consonant clusters like ``s h`` -> ``sh``."""
 
     @property
     def pad_id(self) -> Optional[int]:
@@ -490,7 +515,7 @@ class TTSTokenizer:
         # first pre-process phoneme_map to check for dipthongs having their own phoneme_id
         # common in mimic3 models
         compound_toks = sorted((k for k in self.vocabulary.char2idx
-                                if len(k) > 1), key=len, reverse=True)
+                                if len(k) > 1), key=len, reverse=True) if self.fold_compounds else []
 
         token_ids: List[Optional[int]] = []
 
@@ -650,6 +675,22 @@ class TTSTokenizer:
         return TTSTokenizer(voc, add_blank_char=add_blank, add_blank_word=add_blank_word,
                             blank_at_end=blank_at_end, blank_at_start=blank_at_start,
                             use_eos_bos=use_eos_bos)
+
+    @staticmethod
+    def from_vosk_config(cfg: Dict[str, Any]) -> 'TTSTokenizer':
+        """
+        Create a TTSTokenizer for an alphacep vosk-tts voice.
+
+        Tokenization matches piper (blank id 0 interspersed between every token
+        with leading/trailing blanks, BOS/EOS wrapping) — which reproduces
+        vosk_tts's own ``^ 0 p 0 p … 0 $`` id stream exactly. Compound folding
+        is disabled because the phonemizer already emits complete phoneme
+        tokens, so merging neighbours (``s`` + ``h`` -> ``sh``) would be wrong.
+        """
+        voc: Vocabulary = Vocabulary.from_vosk_config(cfg)
+        return TTSTokenizer(voc, add_blank_char=True, add_blank_word=False,
+                            blank_at_end=True, blank_at_start=True,
+                            use_eos_bos=True, fold_compounds=False)
 
     @staticmethod
     def from_mimic3_config(cfg: Dict[str, Any], tokens_txt: str) -> 'TTSTokenizer':
