@@ -21,6 +21,7 @@ class TTSModelInfo:
     tokenizer_config_url: Optional[str] = None  # transformers provides tokenizer_config.json with metadata
     tokens_url: Optional[str] = None  # mimic3/sherpa provide phoneme_map in this format
     phoneme_map_url: Optional[str] = None  # json lookup table for phoneme replacement
+    dictionary_url: Optional[str] = None  # vosk: word -> phonemes pronunciation dictionary
     phoneme_type: Optional[PhonemeType] = None
     phonemizer_model: Optional[str] = None  # per-phonemizer variant (e.g. AhoTTS classic/modern/northern)
     alphabet: Optional[Alphabet] = None
@@ -57,13 +58,7 @@ class TTSModelInfo:
             VoiceConfig: The loaded and normalized voice configuration instance.
         """
         if not self._config:
-            if self.is_zip:
-                # vosk-tts ships model.onnx + config.json + dictionary in one zip;
-                # extraction also points phonemizer_model at the dictionary file
-                self._ensure_extracted()
-                with open(self.voice_path / "model.json", "r", encoding="utf-8") as f:
-                    config = json.load(f)
-            elif self.config_url:
+            if self.config_url:
                 config = self.download_config()
                 # HACK: seen in some published piper voices
                 # "es_MX-ald-medium"
@@ -71,6 +66,10 @@ class TTSModelInfo:
                     config["phoneme_type"] = "espeak"
             else:
                 config = {"phoneme_type": "graphemes", "alphabet": "unicode"}
+            # vosk voices ship a pronunciation dictionary; its local path becomes
+            # the phonemizer_model the VoskPhonemizer loads.
+            if self.dictionary_url and not self.phonemizer_model:
+                self.phonemizer_model = str(self.download_dictionary())
             if self.phoneme_type:
                 config["phoneme_type"] = self.phoneme_type
             if self.phonemizer_model:
@@ -237,51 +236,23 @@ class TTSModelInfo:
         with open(tokens_path, "r", encoding="utf-8") as f:
             return f.read()
 
-    @property
-    def is_zip(self) -> bool:
-        """True for voices distributed as a single .zip archive (vosk-tts)."""
-        return bool(self.model_url) and self.model_url.endswith(".zip")
-
-    def _ensure_extracted(self) -> None:
+    def download_dictionary(self) -> Path:
         """
-        Download a zip-packaged voice once and extract its members into the
-        voice cache: ``model.onnx`` as-is, ``config.json`` as ``model.json``,
-        and an optional ``dictionary`` (whose path becomes ``phonemizer_model``).
-        """
-        import zipfile
+        Download the vosk pronunciation ``dictionary`` (word -> phonemes) into
+        the voice cache and return its local path.
 
-        model_path = self.voice_path / "model.onnx"
-        config_path = self.voice_path / "model.json"
+        The file is large (tens of MB) but optional: the VoskPhonemizer falls
+        back to rule-based g2p for any out-of-dictionary word.
+        """
         dict_path = self.voice_path / "dictionary"
-
-        if not (model_path.is_file() and config_path.is_file()):
-            zip_path = self.voice_path / "model.zip"
-            if not zip_path.is_file():
-                with requests.get(self.model_url, timeout=300, stream=True) as r:
-                    r.raise_for_status()
-                    with open(zip_path, "wb") as f:
-                        for chunk in r.iter_content(chunk_size=8192):
-                            if chunk:
-                                f.write(chunk)
-            with zipfile.ZipFile(zip_path) as zf:
-                for member in zf.namelist():
-                    name = os.path.basename(member)
-                    if name == "model.onnx":
-                        with zf.open(member) as src, open(model_path, "wb") as dst:
-                            dst.write(src.read())
-                    elif name == "config.json":
-                        with zf.open(member) as src:
-                            cfg = json.load(src)
-                        with open(config_path, "w", encoding="utf-8") as f:
-                            json.dump(cfg, f, ensure_ascii=False, indent=4)
-                    elif name == "dictionary":
-                        with zf.open(member) as src, open(dict_path, "wb") as dst:
-                            dst.write(src.read())
-            zip_path.unlink(missing_ok=True)
-
-        # the shipped pronunciation dictionary drives the vosk phonemizer
-        if dict_path.is_file() and not self.phonemizer_model:
-            self.phonemizer_model = str(dict_path)
+        if self.dictionary_url and not dict_path.is_file():
+            with requests.get(self.dictionary_url, timeout=300, stream=True) as r:
+                r.raise_for_status()
+                with open(dict_path, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=8192):
+                        if chunk:
+                            f.write(chunk)
+        return dict_path
 
     def download_model(self):
         """
@@ -294,9 +265,6 @@ class TTSModelInfo:
             requests.RequestException: on network-related errors during download.
             OSError: on filesystem errors while writing the file.
         """
-        if self.is_zip:
-            self._ensure_extracted()
-            return
         model_path = self.voice_path / "model.onnx"
         if not model_path.is_file():
             with requests.get(self.model_url, timeout=120, stream=True) as r:
@@ -508,6 +476,7 @@ class TTSModelManager:
                                     "tokenizer_config_url": voice_info.tokenizer_config_url,
                                     "vocab_url": voice_info.vocab_url,
                                     "phoneme_map_url": voice_info.phoneme_map_url,
+                                    "dictionary_url": voice_info.dictionary_url,
                                     "alphabet": voice_info.alphabet,
                                     "engine": voice_info.engine,
                                     "config_url": voice_info.config_url}
@@ -530,6 +499,7 @@ class TTSModelManager:
                                            "vocab_url": voice_info.vocab_url,
                                            "phoneme_type": voice_info.phoneme_type,
                                            "phoneme_map_url": voice_info.phoneme_map_url,
+                                           "dictionary_url": voice_info.dictionary_url,
                                            "alphabet": voice_info.alphabet,
                                            "engine": voice_info.engine,
                                            "lang": voice_info.lang,
