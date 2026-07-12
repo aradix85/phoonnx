@@ -363,6 +363,91 @@ class TestAlignmentReconstruction(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Two-stage engines (mel frames -> samples via hop_length) — voice.py level
+# ---------------------------------------------------------------------------
+
+class TestTwoStageEngineAlignment(unittest.TestCase):
+    """TTSVoice.phoneme_ids_to_audio scales a two-stage engine's mel-frame
+    durations to samples the same way it does VITS's frame-domain durations:
+    uniformly, via VoiceConfig.hop_length, regardless of which adapter
+    produced them (see phoonnx/engines/mixertts.py / matcha.py / glowtts.py).
+    """
+
+    def _make_two_stage_voice(self, mel_frames, durations, hop_length):
+        from phoonnx.engines.mixertts import MixerTTSAdapter
+        from phoonnx.engines.vocoders.base import BaseVocoder
+
+        n_mel_frames = int(sum(mel_frames))
+
+        class _FakeVocoder(BaseVocoder):
+            def mel_to_audio(self, mel, denoise=False):
+                return np.zeros(mel.shape[-1], dtype=np.float32)
+
+        mel = np.zeros((1, 80, n_mel_frames), dtype=np.float32)
+        durs = np.array([durations], dtype=np.float32)
+
+        session = MagicMock()
+        session.get_inputs.return_value = [_Input("token_ids")]
+        session.run.return_value = [mel, durs]
+        out_mel, out_durs = _Input("mel_spec"), _Input("durations")
+        session.get_outputs.return_value = [out_mel, out_durs]
+
+        cfg = MagicMock(spec=VoiceConfig)
+        cfg.hop_length = hop_length
+        cfg.noise_scale = None
+        cfg.length_scale = None
+        cfg.noise_w_scale = None
+        cfg.engine_params = {}
+
+        voice = TTSVoice.__new__(TTSVoice)
+        voice.session = session
+        voice.config = cfg
+        voice.adapter = MixerTTSAdapter(vocoder=_FakeVocoder())
+        return voice
+
+    def test_mel_frames_scaled_to_samples_by_hop_length(self):
+        """hop=256, 3 phonemes with mel-frame durations [2, 1, 4] ->
+        per-phoneme sample spans [0, 512), [512, 768), [768, 1792)."""
+        voice = self._make_two_stage_voice(mel_frames=[2, 1, 4], durations=[2, 1, 4], hop_length=256)
+        audio, samples = voice.phoneme_ids_to_audio([10, 11, 12], include_alignments=True)
+        np.testing.assert_array_equal(samples, [512, 256, 1024])
+        # spans derived from cumulative sums
+        starts = np.concatenate([[0], np.cumsum(samples)[:-1]])
+        ends = np.cumsum(samples)
+        np.testing.assert_array_equal(starts, [0, 512, 768])
+        np.testing.assert_array_equal(ends, [512, 768, 1792])
+
+    def test_no_duration_output_gives_none(self):
+        from phoonnx.engines.mixertts import MixerTTSAdapter
+        from phoonnx.engines.vocoders.base import BaseVocoder
+
+        class _FakeVocoder(BaseVocoder):
+            def mel_to_audio(self, mel, denoise=False):
+                return np.zeros(mel.shape[-1], dtype=np.float32)
+
+        mel = np.zeros((1, 80, 9), dtype=np.float32)
+        session = MagicMock()
+        session.get_inputs.return_value = [_Input("token_ids")]
+        session.run.return_value = [mel]
+        session.get_outputs.return_value = [_Input("mel_spec")]
+
+        cfg = MagicMock(spec=VoiceConfig)
+        cfg.hop_length = 256
+        cfg.noise_scale = None
+        cfg.length_scale = None
+        cfg.noise_w_scale = None
+        cfg.engine_params = {}
+
+        voice = TTSVoice.__new__(TTSVoice)
+        voice.session = session
+        voice.config = cfg
+        voice.adapter = MixerTTSAdapter(vocoder=_FakeVocoder())
+
+        audio, samples = voice.phoneme_ids_to_audio([10, 11], include_alignments=True)
+        self.assertIsNone(samples)
+
+
+# ---------------------------------------------------------------------------
 # Integration tests — real model, real synthesis
 # ---------------------------------------------------------------------------
 

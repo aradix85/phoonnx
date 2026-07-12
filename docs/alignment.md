@@ -99,6 +99,45 @@ voice.config.hop_length = 256
 
 ---
 
+## Engine support matrix
+
+Alignment works uniformly across every duration-predictor engine adapter — not
+just VITS. Each adapter's `parse_outputs` looks for a per-phoneme duration
+tensor among the model's ONNX outputs by name (see `DURATION_OUTPUT_NAMES` on
+each adapter class), and `TTSVoice.phoneme_ids_to_audio` converts whatever it
+finds to samples the same way for every engine: `samples = frames * hop_length`.
+This holds for single-stage engines (the "frames" are the internal
+duration-predictor's frame rate, matching the decoder's implicit hop) and for
+two-stage engines (the "frames" are literal mel frames, and `hop_length` is
+the mel→waveform vocoder's hop size).
+
+| Engine family | Native durations today? | Units | Conversion rule |
+|---|---|---|---|
+| VITS (piper/mimic3/coqui/phoonnx) | Yes, in phoonnx's own `--add-phoneme-alignment` exports (`phoneme_id_samples`) | duration-predictor frames | `samples = frames * hop_length` |
+| YourTTS | Same VITS-family contract; yes if the export adds a second output | duration-predictor frames | `samples = frames * hop_length` |
+| OptiSpeech | Yes — `durations` is a standard third output (`[wav, wav_lengths, durations]`) | duration-predictor frames | `samples = frames * hop_length` |
+| FastPitch / Mixer-TTS | No — standard exports emit only `mel_spec` | mel frames (if a future export adds one) | `samples = frames * hop_length` |
+| GlowTTS (Larynx/Coqui) | No — standard exports emit only the mel tensor(s) | mel frames (if a future export adds one) | `samples = frames * hop_length` |
+| Matcha-TTS | No — standard two-stage exports emit `[mel, mel_lengths]`; end-to-end fused exports have no separate mel/durations at all | mel frames (if a future export adds one) | `samples = frames * hop_length` |
+| StyleTTS2 / Kokoro | No — standard exports emit only the waveform | model frames (if a future export adds one) | `samples = frames * hop_length` |
+| ZipVoice | **Not supported.** In-context flow-matching with no discrete duration predictor — there is nothing to align to a token. `synthesize()` never populates `phoneme_id_samples`. | — | — |
+
+For the "No" rows, the adapter still implements name-based detection
+(`DURATION_OUTPUT_NAMES` lists plausible output names such as `durations`,
+`dur`, `w_ceil`, `logw`, `pred_dur`) so a model re-exported with that tensor
+exposed lights up alignment automatically, with no adapter code changes. Until
+then, `include_alignments=True` degrades gracefully: `phoneme_id_samples` and
+`phoneme_alignments` come back `None`, exactly like an unpatched VITS model —
+synthesis itself is never affected.
+
+**Future work — forced alignment.** ZipVoice and any other in-context /
+autoregressive engine without a discrete duration predictor cannot expose
+native alignment this way. A forced-alignment fallback (e.g. running a
+phoneme-to-audio aligner such as CTC-segmentation or MFA over the generated
+audio) would be needed to support those engines; it is not implemented here.
+
+---
+
 ## Exporting a model with alignment support
 
 Standard VITS models expose only the audio tensor. To expose the phoneme-duration
