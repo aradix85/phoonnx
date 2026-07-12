@@ -89,8 +89,10 @@ def list_engines() -> List[str]:
 
 def _register_builtins() -> None:
     from phoonnx_train.engines.vits import VitsTrainingEngine
+    from phoonnx_train.engines.yourtts import YourttsTrainingEngine
 
     register_engine("vits", VitsTrainingEngine)
+    register_engine("yourtts", YourttsTrainingEngine)
 
 
 _register_builtins()
