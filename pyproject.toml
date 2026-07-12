@@ -45,6 +45,10 @@ train = [
     "librosa>=0.9.2,<1",
     "numpy>=1.19.0,<2",
     "pytorch-lightning<2.0",
+    # pytorch-lightning<2.0 imports pkg_resources at runtime; setuptools>=81
+    # removed pkg_resources, and venvs no longer ship setuptools implicitly,
+    # so it must be an explicit, capped dependency
+    "setuptools<81",
     "torch>=1.11.0,<2",
 ]
 ar = ["epitran"]

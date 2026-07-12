@@ -12,12 +12,17 @@ A TrainingEngine encapsulates these differences so that the shared
 CLI tools (preprocess, train, export_onnx) can work with any
 architecture.
 """
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
 
-import pytorch_lightning as pl
+if TYPE_CHECKING:
+    # Deferred: importing pytorch_lightning pulls in torch.distributed, which
+    # not every registry consumer needs; annotations stay lazily evaluated.
+    import pytorch_lightning as pl
 
 
 @dataclass

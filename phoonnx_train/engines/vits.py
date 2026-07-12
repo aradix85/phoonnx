@@ -4,13 +4,18 @@ VITS training engine adapter.
 Wraps the existing ``phoonnx_train.vits`` module behind the
 ``BaseTrainingEngine`` interface so the shared CLI tools can drive it.
 """
+from __future__ import annotations
+
 import json
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import pytorch_lightning as pl
 import torch
+
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import pytorch_lightning as pl
 
 from phoonnx_train.engines.base import BaseTrainingEngine, TrainingEngineConfig
 
