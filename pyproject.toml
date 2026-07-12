@@ -46,6 +46,21 @@ train = [
     "numpy>=1.19.0,<2",
     "pytorch-lightning<2.0",
     "torch>=1.11.0,<2",
+    "onnx",
+]
+# extra deps for the StyleTTS2 training engine (phoonnx_train/engines/styletts2.py)
+# on top of [train]: vendored yl4579 model code + PL-BERT/WavLM loaders
+train-styletts2 = [
+    "munch",
+    "einops",
+    "einops-exts",
+    "transformers>=4.30",
+    "torchaudio",
+    "soundfile",
+    "pandas",
+    "PyYAML",
+    "tqdm",
+    "scipy",
 ]
 ar = ["epitran"]
 ca = ["epitran"]
