@@ -39,6 +39,14 @@ test = [
     "ovos-plugin-manager",
     "pycotovia>=0.1.0",
     "ahotts-g2p>=0.1.0",
+    "pytorch-lightning",
+    "torch",
+    "einops>=0.6,<1",  # Mixer-TTS
+    "numba>=0.57",     # Mixer-TTS aligner
+    "transformers",    # Mixer-TTS text encoder
+    "librosa",         # Mixer-TTS aligner helpers
+    "matplotlib",      # Mixer-TTS aligner helpers (plotting utils)
+    "torchaudio",      # Mixer-TTS dataset loading
 ]
 train = [
     "cython>=0.29.0,<1",
@@ -46,8 +54,11 @@ train = [
     "numpy>=1.19.0,<2",
     "pytorch-lightning<2.0",
     "torch>=1.11.0,<2",
-    "einops>=0.6,<1",  # Mixer-TTS
-    "numba>=0.57",     # Mixer-TTS aligner
+    "torchaudio",       # Mixer-TTS dataset loading
+    "transformers",     # Mixer-TTS text encoder
+    "einops>=0.6,<1",   # Mixer-TTS
+    "numba>=0.57",      # Mixer-TTS aligner
+    "matplotlib",       # Mixer-TTS aligner helpers (plotting utils)
 ]
 ar = ["epitran"]
 ca = ["epitran"]

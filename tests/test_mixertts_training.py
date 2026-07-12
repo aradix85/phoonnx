@@ -5,11 +5,7 @@ Lightning module builds the model + GAN critic, exposes two optimizers, and the
 inference path (used for ONNX export) runs. Full convergence needs a preprocessed
 dataset + GPU and is out of scope for unit tests.
 """
-import pytest
-
-torch = pytest.importorskip("torch")
-pytest.importorskip("pytorch_lightning")
-pytest.importorskip("einops")
+import torch
 
 
 def _module(train_gan=True):
