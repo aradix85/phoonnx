@@ -20,6 +20,7 @@ from unittest.mock import MagicMock
 import numpy as np
 
 from phoonnx.config import VoiceConfig, DEFAULT_HOP_LENGTH, PhonemeType
+from phoonnx.engines.vits import VitsAdapter
 from phoonnx.voice import AudioChunk, PhonemeAlignment, TTSVoice
 
 
@@ -107,6 +108,7 @@ def _make_voice(session_outputs, phonemize_result=None, token_ids=None, char2idx
     voice.config = cfg
     voice.phonemizer = MagicMock()
     voice.phonetic_spellings = None
+    voice.adapter = VitsAdapter()
     voice.phonemize = MagicMock(return_value=phonemize_result)
     voice.phonemes_to_ids = MagicMock(return_value=token_ids)
     return voice
