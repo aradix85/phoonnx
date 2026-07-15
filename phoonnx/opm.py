@@ -12,6 +12,8 @@
 #
 import wave
 from typing import Dict, List, Optional
+
+import numpy as np
 from ovos_utils.log import LOG
 from ovos_plugin_manager.templates.tts import TTS
 
@@ -33,6 +35,13 @@ class PhoonnxTTSPlugin(TTS):
         	config (dict | None): Optional configuration passed to the base TTS initializer.
         """
         super().__init__(config=config)
+        # optional post-synthesis audio super-resolution (audiosronnx), loaded
+        # lazily on first use and cached here. ``_sr_loaded`` guards the one-time
+        # import/model load so a missing package or failed load is not retried
+        # per-utterance; ``_sr_engine`` stays None when SR is off/unavailable.
+        self._sr_engine = None
+        self._sr_loaded = False
+
         self.model_manager = TTSModelManager()
         self.model_manager.load()
         self.model_manager.merge_default_voices()
@@ -112,6 +121,68 @@ class PhoonnxTTSPlugin(TTS):
                         f"{voice_info.voice_id}; known speakers: "
                         f"{sorted(smap.keys())}")
         return None
+
+    def _load_super_resolution(self):
+        """
+        Lazily load the audio super-resolution engine when enabled in config.
+
+        Reads the optional ``super_resolution`` block, e.g.::
+
+            "super_resolution": {"enabled": false, "engine": "lavasr"}
+
+        Off by default. When enabled, ``audiosronnx`` is imported lazily (phoonnx
+        has no hard dependency on it) and the chosen engine is loaded once and
+        cached on the instance. If the package is not installed or the engine
+        fails to load, a warning is logged and None is returned so synthesis
+        falls through to the voice's native sample rate instead of crashing.
+
+        Returns:
+            The loaded SR engine, or None when disabled/unavailable.
+        """
+        sr_cfg = self.config.get("super_resolution") or {}
+        if not sr_cfg.get("enabled"):
+            return None
+        if self._sr_loaded:
+            return self._sr_engine
+
+        self._sr_loaded = True
+        engine = sr_cfg.get("engine", "lavasr")
+        try:
+            from audiosronnx import load_sr
+        except ImportError:
+            LOG.warning(
+                "super_resolution is enabled but audiosronnx is not installed; "
+                "install the optional extra (pip install phoonnx[audiosr]). "
+                "Falling back to the voice's native sample rate."
+            )
+            return None
+        try:
+            self._sr_engine = load_sr(engine=engine)
+            LOG.info(f"Audio super-resolution enabled (engine={engine}); "
+                     "output will be upscaled to 48 kHz")
+        except Exception as exc:
+            LOG.warning(f"Failed to load super-resolution engine '{engine}': "
+                        f"{exc}. Falling back to the voice's native sample rate.")
+            self._sr_engine = None
+        return self._sr_engine
+
+    @staticmethod
+    def _write_float_wav(wav_file: str, audio: np.ndarray, sample_rate: int) -> None:
+        """
+        Write a mono float32 numpy array to ``wav_file`` as 16-bit PCM.
+
+        Used by the super-resolution path, where the audio exists as a single
+        upscaled array rather than being streamed chunk-by-chunk. The output
+        sample rate is whatever SR returned (48 kHz), not a hardcoded value.
+        """
+        audio_int16 = np.clip(
+            audio * 32767.0, -32767.0, 32767.0
+        ).astype(np.int16)
+        with wave.open(wav_file, "wb") as wav_out:
+            wav_out.setframerate(sample_rate)
+            wav_out.setsampwidth(2)
+            wav_out.setnchannels(1)
+            wav_out.writeframes(audio_int16.tobytes())
 
     def refresh_voices(self, force=False):
         """
@@ -229,8 +300,34 @@ class PhoonnxTTSPlugin(TTS):
             speaker_reference_lang=self._cfg_opt(
                 None, "speaker_reference_lang", "ref_lang"),
         )
-        with wave.open(wav_file, "wb") as wav_out:
-            model.synthesize_wav(sentence, wav_out, synth_params)
+        sr = self._load_super_resolution()
+        if sr is None:
+            # default path — write the voice's native sample rate, unchanged
+            with wave.open(wav_file, "wb") as wav_out:
+                model.synthesize_wav(sentence, wav_out, synth_params)
+            return wav_file, None
+
+        # super-resolution path — collect the full synthesized signal, upscale it
+        # to 48 kHz, then write. sentence_silence is 0s in synthesize_wav, so the
+        # concatenation matches the streamed output exactly.
+        chunks = list(model.synthesize(sentence, syn_config=synth_params))
+        if not chunks:
+            # nothing to synthesize; still emit a valid (empty) WAV
+            self._write_float_wav(wav_file, np.zeros(0, dtype=np.float32),
+                                  model.config.sample_rate)
+            return wav_file, None
+
+        audio = (chunks[0].audio_float_array if len(chunks) == 1
+                 else np.concatenate([c.audio_float_array for c in chunks]))
+        in_sr = chunks[0].sample_rate
+        try:
+            audio48k, out_sr = sr.upscale(audio.astype(np.float32), in_sr)
+        except Exception as exc:
+            LOG.warning(f"Super-resolution failed ({exc}); writing native "
+                        f"{in_sr} Hz audio instead")
+            audio48k, out_sr = audio, in_sr
+        # keep the output contract intact: write at the returned sample rate
+        self._write_float_wav(wav_file, audio48k, out_sr)
 
         return wav_file, None
 
