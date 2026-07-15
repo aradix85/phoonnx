@@ -81,11 +81,20 @@ upscaled, then returned.
   "tts": {
     "module": "ovos-tts-plugin-phoonnx",
     "ovos-tts-plugin-phoonnx": {
-      "super_resolution": {"enabled": true, "engine": "lavasr"}
+      "super_resolution": {"enabled": true, "engine": "novasr"}
     }
   }
 }
 ```
+
+The default engine is `novasr`, which extends the high band in a way that tracks
+the speech harmonics and sounds natural on TTS output. Other engines are
+available (`lavasr`, `hifiganbwe`, `apbwe`) — see the
+[audiosronnx](https://github.com/TigreGotico/audiosronnx) engine table — but
+`lavasr` tends to add audible high-frequency noise on already-wideband (≥22 kHz)
+TTS voices, so it is better suited to genuinely low-rate inputs. Super-resolution
+gives the biggest quality win on low-sample-rate voices, where there is a real
+missing band to reconstruct.
 
 Install the extra (pulls `audiosronnx`, which fetches its models from HuggingFace
 on first use):
@@ -105,7 +114,7 @@ from phoonnx.config import SynthesisConfig
 from phoonnx.voice import TTSVoice
 
 voice = TTSVoice.load("model.onnx", "config.json")
-cfg = SynthesisConfig(super_resolution={"enabled": True, "engine": "lavasr"})
+cfg = SynthesisConfig(super_resolution={"enabled": True, "engine": "novasr"})
 for chunk in voice.synthesize("hello", cfg):
     ...  # chunk.sample_rate is 48000
 ```

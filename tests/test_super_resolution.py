@@ -52,11 +52,11 @@ class TestLoadSuperResolution(unittest.TestCase):
         self.assertIs(got, fake_sr)
         module.load_sr.assert_called_once_with(engine="novasr")
 
-    def test_defaults_to_lavasr(self):
+    def test_defaults_to_novasr(self):
         cfg = SynthesisConfig(super_resolution={"enabled": True})
         module, _ = self._fake_audiosronnx()
         _bare_voice()._load_super_resolution(cfg)
-        module.load_sr.assert_called_once_with(engine="lavasr")
+        module.load_sr.assert_called_once_with(engine="novasr")
 
     def test_loaded_once_and_cached(self):
         cfg = SynthesisConfig(super_resolution={"enabled": True})
@@ -108,7 +108,7 @@ class TestSuperResolutionE2E(unittest.TestCase):
         except ImportError:
             self.skipTest("audiosronnx not installed")
         try:
-            engine = load_sr(engine="lavasr")
+            engine = load_sr(engine="novasr")
         except Exception as exc:  # weights download / runtime unavailable
             self.skipTest(f"super-resolution engine unavailable: {exc}")
 

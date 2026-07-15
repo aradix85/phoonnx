@@ -339,7 +339,7 @@ class TTSVoice:
         Lazily load the audio super-resolution engine when enabled in ``syn_config``.
 
         Reads ``syn_config.super_resolution`` (e.g. ``{"enabled": true,
-        "engine": "lavasr"}``). Off when unset/disabled. When enabled, ``audiosronnx``
+        "engine": "novasr"}``). Off when unset/disabled. When enabled, ``audiosronnx``
         is imported lazily (phoonnx has no hard dependency on it) and the chosen engine
         is loaded once and cached on the instance. If the package is not installed or
         the engine fails to load, a warning is logged and None is returned so synthesis
@@ -355,7 +355,7 @@ class TTSVoice:
             return self._sr_engine
 
         self._sr_loaded = True
-        engine = sr_cfg.get("engine", "lavasr")
+        engine = sr_cfg.get("engine", "novasr")
         try:
             from audiosronnx import load_sr
         except ImportError:
