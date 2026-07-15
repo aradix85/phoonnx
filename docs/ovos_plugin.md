@@ -68,6 +68,35 @@ Running on a GPU needs the matching ONNX Runtime build (`onnxruntime-rocm`,
 `onnxruntime-gpu`, `onnxruntime-directml`, ...) — see
 [configuration.md](configuration.md#execution-providers).
 
+### Audio super-resolution
+
+An optional `super_resolution` block upscales synthesized audio to 48 kHz after
+synthesis, using [`audiosronnx`](https://github.com/TigreGotico/audiosronnx)
+(pure-ONNX, no torch at runtime). It is **off by default** — when disabled the
+plugin streams audio unchanged; when enabled the full signal is collected,
+upscaled, then returned.
+
+```json
+{
+  "tts": {
+    "module": "ovos-tts-plugin-phoonnx",
+    "ovos-tts-plugin-phoonnx": {
+      "super_resolution": {"enabled": true, "engine": "lavasr"}
+    }
+  }
+}
+```
+
+Install the extra (pulls `audiosronnx`, which fetches its models from HuggingFace
+on first use):
+
+```bash
+pip install phoonnx[audiosr]
+```
+
+If `super_resolution` is enabled but `audiosronnx` is not installed, the plugin
+logs a warning and falls back to the native (un-upscaled) path.
+
 ## How It Works
 
 `PhoonnxTTSPlugin` extends the `ovos-plugin-manager` `TTS` base class. On initialization, it:

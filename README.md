@@ -26,6 +26,7 @@ It supports over 1000 languages and voices from various frameworks (phoonnx, pip
 - **Dataset Preprocessing:** Provides a command-line tool to prepare LJSpeech-style datasets for training.
 - **Pluggable Engine Architecture:** VITS, OptiSpeech, and future architectures share a single adapter framework for both inference and training.
 - **Model Export:** A script is included to convert trained models into the ONNX format, ready for deployment.
+- **Optional Audio Super-Resolution:** The OVOS plugin can upscale synthesized audio to 48 kHz via [`audiosronnx`](https://github.com/TigreGotico/audiosronnx) (`pip install phoonnx[audiosr]`); off by default.
 
 -----
 
@@ -93,6 +94,8 @@ Once installed, it can be configured as a standard TTS engine and automatically 
 ```
 
 if `"voice"` is not provided then the first model that supports your language will be selected
+
+The plugin can optionally upscale output to 48 kHz via `audiosronnx` — off by default; see [docs/ovos_plugin.md](docs/ovos_plugin.md#audio-super-resolution).
 
 voice synthesis parameters usually come from the model `.json` file, but you can override them (globally) in `mycroft.conf`
 
