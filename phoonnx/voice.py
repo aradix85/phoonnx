@@ -141,6 +141,9 @@ class TTSVoice:
     phonemizer: Optional[Phonemizer] = None
     adapter: Optional[BaseOnnxAdapter] = None
 
+    _sr_engine: Any = field(default=None, init=False, repr=False)
+    _sr_loaded: bool = field(default=False, init=False, repr=False)
+
     def __post_init__(self):
         """
         Initialize optional phonetic resources after dataclass construction.
@@ -331,6 +334,66 @@ class TTSVoice:
         token_ids =  self.tokenizer.tokenize(phonemes)
         return token_ids
 
+    def _load_super_resolution(self, syn_config: SynthesisConfig):
+        """
+        Lazily load the audio super-resolution engine when enabled in ``syn_config``.
+
+        Reads ``syn_config.super_resolution`` (e.g. ``{"enabled": true,
+        "engine": "lavasr"}``). Off when unset/disabled. When enabled, ``audiosronnx``
+        is imported lazily (phoonnx has no hard dependency on it) and the chosen engine
+        is loaded once and cached on the instance. If the package is not installed or
+        the engine fails to load, a warning is logged and None is returned so synthesis
+        falls through to the voice's native sample rate instead of crashing.
+
+        Returns:
+            The loaded SR engine, or None when disabled/unavailable.
+        """
+        sr_cfg = syn_config.super_resolution or {}
+        if not sr_cfg.get("enabled"):
+            return None
+        if self._sr_loaded:
+            return self._sr_engine
+
+        self._sr_loaded = True
+        engine = sr_cfg.get("engine", "lavasr")
+        try:
+            from audiosronnx import load_sr
+        except ImportError:
+            LOG.warning(
+                "super_resolution is enabled but audiosronnx is not installed; "
+                "install the optional extra (pip install phoonnx[audiosr]). "
+                "Falling back to the voice's native sample rate."
+            )
+            return None
+        try:
+            self._sr_engine = load_sr(engine=engine)
+            LOG.info(f"Audio super-resolution enabled (engine={engine}); "
+                     "output will be upscaled to 48 kHz")
+        except Exception as exc:
+            LOG.warning(f"Failed to load super-resolution engine '{engine}': "
+                        f"{exc}. Falling back to the voice's native sample rate.")
+            self._sr_engine = None
+        return self._sr_engine
+
+    @staticmethod
+    def _maybe_upscale(audio: np.ndarray, sr_engine, in_sr: int):
+        """
+        Upscale ``audio`` to 48 kHz via the super-resolution engine, if one is loaded.
+
+        Returns ``(audio, sample_rate)`` unchanged when ``sr_engine`` is None, and
+        falls back to the native audio/sample rate (with a warning) if the engine
+        raises, so a runtime SR failure never breaks synthesis.
+        """
+        if sr_engine is None:
+            return audio, in_sr
+        try:
+            up, out_sr = sr_engine.upscale(audio, in_sr)
+            return up.astype(np.float32), out_sr
+        except Exception as exc:
+            LOG.warning(f"Super-resolution failed ({exc}); yielding native "
+                        f"{in_sr} Hz audio instead")
+            return audio, in_sr
+
     def synthesize(
             self,
             text: str,
@@ -352,6 +415,8 @@ class TTSVoice:
             syn_config = SynthesisConfig()
 
         LOG.debug("text=%s", text)
+
+        sr_engine = self._load_super_resolution(syn_config)
 
         # Text preprocessing — engine-agnostic, operates on the text before encoding:
         # user pronunciation overrides + (Arabic/Hebrew) diacritics.
@@ -399,8 +464,11 @@ class TTSVoice:
 
             audio = np.clip(audio, -1.0, 1.0).astype(np.float32)
 
+            audio, chunk_sr = self._maybe_upscale(
+                audio, sr_engine, self.config.sample_rate)
+
             yield AudioChunk(
-                sample_rate=self.config.sample_rate,
+                sample_rate=chunk_sr,
                 sample_width=2,
                 sample_channels=1,
                 audio_float_array=audio,

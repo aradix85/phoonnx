@@ -97,6 +97,19 @@ pip install phoonnx[audiosr]
 If `super_resolution` is enabled but `audiosronnx` is not installed, the plugin
 logs a warning and falls back to the native (un-upscaled) path.
 
+The upscaling lives in the core `TTSVoice`, so it also applies to direct library
+use — set `super_resolution` on the `SynthesisConfig`:
+
+```python
+from phoonnx.config import SynthesisConfig
+from phoonnx.voice import TTSVoice
+
+voice = TTSVoice.load("model.onnx", "config.json")
+cfg = SynthesisConfig(super_resolution={"enabled": True, "engine": "lavasr"})
+for chunk in voice.synthesize("hello", cfg):
+    ...  # chunk.sample_rate is 48000
+```
+
 ## How It Works
 
 `PhoonnxTTSPlugin` extends the `ovos-plugin-manager` `TTS` base class. On initialization, it:

@@ -584,6 +584,13 @@ class SynthesisConfig:
     """for arabic and hebrew models"""
     add_diacritics: bool = True
 
+    super_resolution: Optional[Dict[str, Any]] = None
+    """Optional post-synthesis audio super-resolution via ``audiosronnx`` (pure-ONNX,
+    off by default). When set with ``{"enabled": true, "engine": "lavasr"}``, each
+    synthesized chunk is upscaled to 48 kHz before being yielded. ``audiosronnx`` is
+    imported lazily and installs from the ``[audiosr]`` extra; if it is missing or the
+    engine fails to load, synthesis falls back to the voice's native sample rate."""
+
     # Engine-specific per-call params (d_factor, p_factor, e_factor, …)
     extra_params: Dict[str, Any] = field(default_factory=dict)
 

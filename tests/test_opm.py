@@ -5,12 +5,8 @@ refresh-on-miss, and synthesis-parameter mapping - without any network
 access or real ONNX models. The model manager, voices and ``wave`` are
 mocked so the tests stay fast and hermetic.
 """
-import sys
-import types
 import unittest
 from unittest.mock import MagicMock, patch
-
-import numpy as np
 
 import phoonnx.opm as opm
 from phoonnx.voice import SynthesisConfig
@@ -284,137 +280,30 @@ class TestSpeakerSelection(unittest.TestCase):
                                  self.CAT_MAP), 6)
 
 
-class _FakeChunk:
-    """Minimal stand-in for ``AudioChunk`` (float array + sample rate)."""
+class TestSuperResolutionConfigThreading(unittest.TestCase):
+    """The plugin threads the ``super_resolution`` config block into the
+    SynthesisConfig it hands to the core voice; the actual upscaling lives in
+    TTSVoice.synthesize (covered in test_super_resolution.py)."""
 
-    def __init__(self, audio, sample_rate):
-        self.audio_float_array = audio
-        self.sample_rate = sample_rate
-
-
-class TestSuperResolution(unittest.TestCase):
-    """Optional post-synthesis audio super-resolution (audiosronnx)."""
-
-    def test_disabled_by_default_uses_native_streaming_path(self):
-        """No super_resolution config -> plain synthesize_wav, no SR touched."""
+    def test_no_config_passes_none(self):
         v = _FakeVoiceInfo("OpenVoiceOS/v")
         plugin, _ = _make_plugin(voices=[v])
         with patch.object(opm, "wave"):
             out = plugin.get_tts("hi", "/tmp/out.wav")
         self.assertEqual(out, ("/tmp/out.wav", None))
         self.assertTrue(v.tts_voice.synthesize_wav.called)
-        self.assertFalse(v.tts_voice.synthesize.called)
+        syn = v.tts_voice.synthesize_wav.call_args.args[2]
+        self.assertIsNone(syn.super_resolution)
 
-    def test_explicitly_disabled_uses_native_path(self):
+    def test_config_block_reaches_synthesis_config(self):
         v = _FakeVoiceInfo("OpenVoiceOS/v")
+        block = {"enabled": True, "engine": "lavasr"}
         plugin, _ = _make_plugin(
-            config={"super_resolution": {"enabled": False}}, voices=[v])
-        self.assertIsNone(plugin._load_super_resolution())
+            config={"super_resolution": block}, voices=[v])
         with patch.object(opm, "wave"):
             plugin.get_tts("hi", "/tmp/out.wav")
-        self.assertTrue(v.tts_voice.synthesize_wav.called)
-
-    def test_enabled_but_not_installed_falls_through_unchanged(self):
-        """Enabled while audiosronnx is absent must not crash: it warns and
-        writes the voice's native sample rate via the normal path."""
-        v = _FakeVoiceInfo("OpenVoiceOS/v")
-        plugin, _ = _make_plugin(
-            config={"super_resolution": {"enabled": True}}, voices=[v])
-        # guarantee the import fails regardless of the test environment
-        with patch.dict(sys.modules, {"audiosronnx": None}):
-            self.assertIsNone(plugin._load_super_resolution())
-            with patch.object(opm, "wave"):
-                out = plugin.get_tts("hi", "/tmp/out.wav")
-        self.assertEqual(out, ("/tmp/out.wav", None))
-        self.assertTrue(v.tts_voice.synthesize_wav.called)
-
-    def _install_fake_audiosronnx(self, upscale_ret):
-        """Inject a fake ``audiosronnx`` module; returns the fake sr engine."""
-        fake_sr = MagicMock(name="sr_engine")
-        fake_sr.upscale.return_value = upscale_ret
-        module = types.ModuleType("audiosronnx")
-        module.load_sr = MagicMock(name="load_sr", return_value=fake_sr)
-        patcher = patch.dict(sys.modules, {"audiosronnx": module})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        return module, fake_sr
-
-    def test_enabled_upscales_and_writes_48k(self):
-        v = _FakeVoiceInfo("OpenVoiceOS/v")
-        plugin, _ = _make_plugin(
-            config={"super_resolution": {"enabled": True, "engine": "lavasr"}},
-            voices=[v])
-        audio = np.linspace(-0.5, 0.5, 220, dtype=np.float32)
-        v.tts_voice.synthesize.return_value = [_FakeChunk(audio, 22050)]
-        module, fake_sr = self._install_fake_audiosronnx(
-            (np.zeros(480, dtype=np.float32), 48000))
-
-        with patch.object(opm.PhoonnxTTSPlugin, "_write_float_wav") as write:
-            out = plugin.get_tts("hi", "/tmp/out.wav")
-
-        self.assertEqual(out, ("/tmp/out.wav", None))
-        module.load_sr.assert_called_once_with(engine="lavasr")
-        # upscaled the collected native audio at its own sample rate
-        self.assertEqual(fake_sr.upscale.call_args.args[1], 22050)
-        # wrote at the sample rate SR returned (48 kHz), not a hardcoded one
-        self.assertEqual(write.call_args.args[2], 48000)
-        # native streaming path was NOT used
-        self.assertFalse(v.tts_voice.synthesize_wav.called)
-
-    def test_sr_engine_loaded_once_and_cached(self):
-        v = _FakeVoiceInfo("OpenVoiceOS/v")
-        plugin, _ = _make_plugin(
-            config={"super_resolution": {"enabled": True}}, voices=[v])
-        audio = np.zeros(100, dtype=np.float32)
-        v.tts_voice.synthesize.return_value = [_FakeChunk(audio, 16000)]
-        module, fake_sr = self._install_fake_audiosronnx(
-            (np.zeros(300, dtype=np.float32), 48000))
-
-        with patch.object(opm.PhoonnxTTSPlugin, "_write_float_wav"):
-            plugin.get_tts("one", "/tmp/a.wav")
-            plugin.get_tts("two", "/tmp/b.wav")
-
-        # model loaded exactly once despite two utterances
-        module.load_sr.assert_called_once()
-        self.assertEqual(fake_sr.upscale.call_count, 2)
-
-
-class TestSuperResolutionE2E(unittest.TestCase):
-    """Gated end-to-end: only runs when audiosronnx (and its weights) are
-    actually available. Skips cleanly otherwise - no importorskip."""
-
-    def test_real_upscale_to_48k(self):
-        try:
-            import audiosronnx  # noqa: F401
-        except ImportError:
-            self.skipTest("audiosronnx not installed")
-
-        import tempfile
-        import os
-        import wave as wavemod
-
-        v = _FakeVoiceInfo("OpenVoiceOS/v")
-        plugin, _ = _make_plugin(
-            config={"super_resolution": {"enabled": True, "engine": "lavasr"}},
-            voices=[v])
-        # 0.25s of 16 kHz tone as the "synthesized" signal
-        t = np.linspace(0, 0.25, 4000, endpoint=False, dtype=np.float32)
-        audio = (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
-        v.tts_voice.synthesize.return_value = [_FakeChunk(audio, 16000)]
-
-        try:
-            sr = plugin._load_super_resolution()
-        except Exception as exc:  # weights download / runtime unavailable
-            self.skipTest(f"super-resolution engine unavailable: {exc}")
-        if sr is None:
-            self.skipTest("super-resolution engine could not be loaded")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "out.wav")
-            plugin.get_tts("tone", path)
-            with wavemod.open(path, "rb") as w:
-                self.assertEqual(w.getframerate(), 48000)
-                self.assertGreater(w.getnframes(), 0)
+        syn = v.tts_voice.synthesize_wav.call_args.args[2]
+        self.assertEqual(syn.super_resolution, block)
 
 
 if __name__ == "__main__":
