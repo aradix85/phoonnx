@@ -90,9 +90,15 @@ def list_engines() -> List[str]:
 def _register_builtins() -> None:
     from phoonnx_train.engines.vits import VitsTrainingEngine
     from phoonnx_train.engines.styletts2 import StyleTTS2TrainingEngine
+    from phoonnx_train.engines.styletts2_aligner import AlignerTrainingEngine
+    from phoonnx_train.engines.styletts2_plbert import PLBertTrainingEngine
+    from phoonnx_train.engines.styletts2_pitch import PitchTrainingEngine
 
     register_engine("vits", VitsTrainingEngine)
     register_engine("styletts2", StyleTTS2TrainingEngine)
+    register_engine("styletts2-aligner", AlignerTrainingEngine)
+    register_engine("styletts2-plbert", PLBertTrainingEngine)
+    register_engine("styletts2-pitch", PitchTrainingEngine)
 
 
 _register_builtins()
