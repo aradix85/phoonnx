@@ -71,6 +71,7 @@ def cfm_loss(
     x1: torch.Tensor,
     cond: Optional[torch.Tensor] = None,
     mask: Optional[torch.Tensor] = None,
+    condition_mask: Optional[torch.Tensor] = None,
     sigma_min: float = DEFAULT_SIGMA_MIN,
     t: Optional[torch.Tensor] = None,
     x0: Optional[torch.Tensor] = None,
@@ -88,6 +89,16 @@ def cfm_loss(
         mask: optional boolean/float mask, broadcastable to ``x1``, marking
             valid (non-padding) positions. Padded positions do not
             contribute to the loss.
+        condition_mask: optional boolean/float mask, broadcastable to
+            ``x1``, marking the frames that are *generation targets* —
+            i.e. NOT part of the reference/prompt region the model sees as
+            speech condition. When given, the loss is restricted to
+            ``condition_mask & mask``: the reference frames the model can
+            copy from its input must not contribute to the objective, or
+            the flow is trained to reconstruct the prompt instead of
+            generating the continuation. Build it with
+            :func:`target_region_mask` from an in-context pair's
+            ``ref_frames``.
         sigma_min: see :func:`sample_flow_path`.
         t, x0: optional pre-sampled timesteps/noise (mainly for tests that
             need determinism); sampled internally otherwise.
@@ -102,12 +113,60 @@ def cfm_loss(
         raise ValueError(f"model output shape {tuple(v_t.shape)} != target shape {tuple(u_t.shape)}")
 
     sq_err = (v_t - u_t) ** 2
-    if mask is None:
-        return sq_err.mean()
 
-    mask = mask.to(sq_err.dtype)
-    while mask.dim() < sq_err.dim():
-        mask = mask.unsqueeze(-1)
-    mask = mask.expand_as(sq_err)
-    denom = mask.sum().clamp_min(1.0)
-    return (sq_err * mask).sum() / denom
+    def _expand(m: torch.Tensor) -> torch.Tensor:
+        m = m.to(sq_err.dtype)
+        while m.dim() < sq_err.dim():
+            m = m.unsqueeze(-1)
+        return m.expand_as(sq_err)
+
+    combined: Optional[torch.Tensor] = None
+    if mask is not None:
+        combined = _expand(mask)
+    if condition_mask is not None:
+        cm = _expand(condition_mask)
+        combined = cm if combined is None else combined * cm
+    if combined is None:
+        return sq_err.mean()
+    denom = combined.sum().clamp_min(1.0)
+    return (sq_err * combined).sum() / denom
+
+
+def target_region_mask(
+    ref_frames: torch.Tensor,
+    total_frames: int,
+) -> torch.Tensor:
+    """Boolean ``[batch, total_frames]`` mask that is True on the target
+    (generated) region and False on the leading reference/prompt frames.
+
+    Args:
+        ref_frames: ``[batch]`` long tensor — per-item prompt length in
+            frames (an in-context pair's ``ref_frames``).
+        total_frames: padded frame count of the batch.
+    """
+    ar = torch.arange(total_frames, device=ref_frames.device).unsqueeze(0)
+    return ar >= ref_frames.unsqueeze(1)
+
+
+def drop_condition(
+    cond: torch.Tensor,
+    drop_ratio: float,
+    training: bool = True,
+) -> torch.Tensor:
+    """Classifier-free-guidance condition dropout.
+
+    Zeroes the *text* condition for a random ``drop_ratio`` fraction of the
+    batch during training (the speech/prompt condition is never dropped),
+    so the model also learns the unconditional field that CFG interpolates
+    against at inference.
+
+    Args:
+        cond: ``[batch, ...]`` condition tensor.
+        drop_ratio: probability of dropping each batch item's condition.
+        training: no-op when False (inference/validation).
+    """
+    if not training or drop_ratio <= 0:
+        return cond
+    keep = (torch.rand(cond.shape[0], device=cond.device) >= drop_ratio)
+    keep = keep.view(cond.shape[0], *([1] * (cond.dim() - 1)))
+    return cond * keep.to(cond.dtype)

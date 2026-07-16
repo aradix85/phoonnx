@@ -46,6 +46,13 @@ _QUALITY_PRESETS: Dict[str, Dict[str, Any]] = {
         "filter_channels": 1024,
         "n_heads": 4,
         "n_layers": 8,
+        # full-size HiFi-GAN generator (the defaults are the medium tier)
+        "resblock": "1",
+        "resblock_kernel_sizes": (3, 7, 11),
+        "resblock_dilation_sizes": ((1, 3, 5), (1, 3, 5), (1, 3, 5)),
+        "upsample_rates": (8, 8, 2, 2),
+        "upsample_initial_channel": 512,
+        "upsample_kernel_sizes": (16, 16, 4, 4),
     },
 }
 

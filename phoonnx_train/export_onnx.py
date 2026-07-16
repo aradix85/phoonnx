@@ -25,11 +25,12 @@ _LOGGER = logging.getLogger("phoonnx_train.export_onnx")
 
 def _validate_engine(ctx, param, value):
     available = list_engines()
-    if value.lower() not in [e.lower() for e in available]:
-        raise click.BadParameter(
-            f"Unknown engine {value!r}. Choose from: {', '.join(available)}"
-        )
-    return value
+    for name in available:
+        if name.lower() == value.lower():
+            return name  # canonical registered name (lookup is case-sensitive)
+    raise click.BadParameter(
+        f"Unknown engine {value!r}. Choose from: {', '.join(available)}"
+    )
 
 
 @click.command(help="Export a model checkpoint to ONNX format.")

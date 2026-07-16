@@ -204,3 +204,89 @@ def test_zipvoice_engine_export_onnx_not_implemented():
     engine = get_engine("zipvoice")
     with pytest.raises(NotImplementedError, match="ZipVoice"):
         engine.export_onnx(Path("ckpt.ckpt"), Path("config.json"), Path("."))
+
+
+# ----------------------------------------------------------------------
+# prompt-region masking and CFG condition dropout
+# ----------------------------------------------------------------------
+
+def test_cfm_loss_excludes_prompt_region():
+    """The loss must cover only the target region: with condition_mask the
+    reference/prompt frames cannot contribute."""
+    import torch
+    from phoonnx_train.zipvoice.cfm import cfm_loss, target_region_mask
+
+    torch.manual_seed(0)
+    b, frames, dim = 2, 10, 4
+    x1 = torch.randn(b, frames, dim)
+    ref_frames = torch.tensor([3, 5])
+    cmask = target_region_mask(ref_frames, frames)
+    assert cmask.shape == (b, frames)
+    assert not cmask[0, :3].any() and cmask[0, 3:].all()
+    assert not cmask[1, :5].any() and cmask[1, 5:].all()
+
+    # a model that is perfect on the target region but wrong on the prompt
+    def model(x_t, t):
+        u_t = x1 - (1 - 1e-5) * (x_t - t.view(-1, 1, 1) * x1) / (
+            1 - (1 - 1e-5) * t.view(-1, 1, 1))
+        wrong = u_t + 100.0
+        return torch.where(cmask.unsqueeze(-1), u_t, wrong)
+
+    t = torch.full((b,), 0.5)
+    x0 = torch.randn(b, frames, dim)
+    loss_masked = cfm_loss(model, x1, condition_mask=cmask, t=t, x0=x0)
+    loss_unmasked = cfm_loss(model, x1, t=t, x0=x0)
+    assert loss_masked < 1e-6  # prompt errors excluded
+    assert loss_unmasked > 100  # unmasked loss is polluted by the prompt
+
+
+def test_cfm_loss_condition_and_padding_masks_combine():
+    import torch
+    from phoonnx_train.zipvoice.cfm import cfm_loss, target_region_mask
+
+    torch.manual_seed(0)
+    b, frames, dim = 2, 8, 3
+    x1 = torch.randn(b, frames, dim)
+    pad_mask = torch.tensor([[1] * 8, [1] * 6 + [0] * 2], dtype=torch.bool)
+    cmask = target_region_mask(torch.tensor([2, 2]), frames)
+    loss = cfm_loss(lambda x_t, t: torch.zeros_like(x_t), x1,
+                    mask=pad_mask, condition_mask=cmask)
+    assert torch.isfinite(loss)
+
+
+def test_drop_condition():
+    import torch
+    from phoonnx_train.zipvoice.cfm import drop_condition
+
+    cond = torch.ones(1000, 4)
+    torch.manual_seed(0)
+    dropped = drop_condition(cond, drop_ratio=0.3, training=True)
+    frac = (dropped.sum(dim=1) == 0).float().mean().item()
+    assert 0.2 < frac < 0.4  # ~30% of items fully zeroed
+    # rows are either fully kept or fully zeroed
+    assert set((dropped.sum(dim=1)).unique().tolist()) <= {0.0, 4.0}
+    # no-ops
+    assert drop_condition(cond, 0.3, training=False) is cond
+    assert drop_condition(cond, 0.0) is cond
+
+
+def test_vits_high_preset_full_generator():
+    """--quality high selects the full-size HiFi-GAN generator."""
+    from phoonnx_train.engines.vits import VitsTrainingEngine
+
+    high = VitsTrainingEngine().quality_presets()["high"]
+    assert high["resblock"] == "1"
+    assert high["upsample_initial_channel"] == 512
+    assert high["upsample_rates"] == (8, 8, 2, 2)
+    assert high["upsample_kernel_sizes"] == (16, 16, 4, 4)
+
+
+def test_engine_name_case_insensitive_cli():
+    from phoonnx_train.train import _validate_engine
+
+    assert _validate_engine(None, None, "VITS") == "vits"
+    assert _validate_engine(None, None, "ZipVoice") == "zipvoice"
+    import click
+    import pytest as _pytest
+    with _pytest.raises(click.BadParameter):
+        _validate_engine(None, None, "nope")
