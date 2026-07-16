@@ -171,6 +171,12 @@ class GlowTTSTrainingEngine(BaseTrainingEngine):
             dummy_input = (*dummy_input, sid)
 
         output_path = output_dir / f"{checkpoint_path.name}.onnx"
+        export_kwargs = {}
+        import inspect
+        if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+            # the dynamo exporter cannot trace GlowTTS's data-dependent
+            # control flow (length-derived squeeze) — force the TS exporter
+            export_kwargs["dynamo"] = False
         with torch.no_grad():
             torch.onnx.export(
                 model=model_g,
@@ -181,6 +187,7 @@ class GlowTTSTrainingEngine(BaseTrainingEngine):
                 input_names=input_names,
                 output_names=output_names,
                 dynamic_axes=dynamic_axes,
+                **export_kwargs,
             )
 
         try:

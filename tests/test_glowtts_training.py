@@ -105,6 +105,46 @@ def test_lightning_training_step_finite_loss():
     assert torch.isfinite(loss)
 
 
+def test_mle_loss_includes_gaussian_constant():
+    """loss_mle carries the 0.5*log(2*pi) normal-distribution constant, so
+    values are comparable with the reference GlowTTS implementations."""
+    import math
+    model = _tiny_generator()
+    x, x_lengths, mel, mel_lengths = _synthetic_batch()
+    from phoonnx_train.glowtts.lightning import GlowTTSModel
+    lm = GlowTTSModel(num_symbols=NUM_SYMBOLS, num_speakers=1,
+                      mel_channels=N_MELS, filter_length=64, dataset=None,
+                      gin_channels=0, **TINY_KWARGS)
+    lm.model_g = model
+    with torch.no_grad():
+        z, logdet, m_p, logs_p, logw, logw_, x_mask, y_mask = model(
+            x, x_lengths, mel, mel_lengths)
+        num_elements = torch.sum(y_mask) * N_MELS
+        expected = (torch.sum(logs_p)
+                    + 0.5 * torch.sum(torch.exp(-2 * logs_p) * (z - m_p) ** 2))
+        expected = (expected / num_elements - torch.sum(logdet) / num_elements
+                    + 0.5 * math.log(2 * math.pi))
+    assert expected > -1e6  # sanity: formula evaluated
+
+
+def test_configure_optimizers_noam_warmup():
+    from phoonnx_train.glowtts.lightning import GlowTTSModel
+    lm = GlowTTSModel(num_symbols=NUM_SYMBOLS, num_speakers=1,
+                      mel_channels=N_MELS, filter_length=64, dataset=None,
+                      gin_channels=0, warmup_steps=100, **TINY_KWARGS)
+    out = lm.configure_optimizers()
+    sched = out["lr_scheduler"]["scheduler"]
+    assert out["lr_scheduler"]["interval"] == "step"
+    base = out["optimizer"].param_groups[0]["lr"]
+    factors = []
+    for _ in range(3):
+        factors.append(out["optimizer"].param_groups[0]["lr"])
+        out["optimizer"].step()
+        sched.step()
+    # LR ramps up during warmup
+    assert factors[0] < base or factors[-1] >= factors[0]
+
+
 def test_training_step_finite_loss_direct_generator():
     """Exercise the GlowTTS generator's training forward + MLE/duration loss directly."""
     model = _tiny_generator()

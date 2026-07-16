@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import List, Optional, Union
 
 import pytorch_lightning as pl
+import math
+
 import torch
 from torch.utils.data import DataLoader, Dataset, random_split
 
@@ -64,6 +66,7 @@ class GlowTTSModel(pl.LightningModule):
         learning_rate: float = 1e-3,
         betas=(0.9, 0.98),
         eps: float = 1e-9,
+        warmup_steps: int = 4000,  # Noam warmup, as in the reference recipe
         batch_size: int = 1,
         c_dur: float = 1.0,
         num_workers: int = 1,
@@ -182,13 +185,14 @@ class GlowTTSModel(pl.LightningModule):
             x, x_lengths, mel, mel_lengths, sid=sid,
         )
 
-        # exact NLL of z under N(m_p, exp(logs_p)^2), minus the flow's log-det Jacobian
-        # (change-of-variables formula, reconstructed from GlowTTS paper eq. 2-3;
-        # normalization by element count is an implementation choice, not verified
-        # against upstream coqui-TTS numerics).
+        # exact NLL of z under N(m_p, exp(logs_p)^2), minus the flow's log-det
+        # Jacobian (change-of-variables formula, GlowTTS paper eq. 2-3),
+        # normalized per element and including the 0.5*log(2*pi) constant so
+        # loss values are comparable with the reference implementations.
         num_elements = torch.sum(y_mask) * self.hparams.mel_channels
         l_mle = torch.sum(logs_p) + 0.5 * torch.sum(torch.exp(-2 * logs_p) * (z - m_p) ** 2)
         l_mle = l_mle / num_elements - torch.sum(logdet) / num_elements
+        l_mle = l_mle + 0.5 * math.log(2 * math.pi)
 
         l_dur = torch.sum((logw - logw_) ** 2) / torch.sum(x_lengths)
 
@@ -208,9 +212,24 @@ class GlowTTSModel(pl.LightningModule):
         return loss
 
     def configure_optimizers(self):
-        return torch.optim.AdamW(
+        # Noam warmup as in the reference recipe: the transformer-style
+        # betas/eps are tuned for a warmed-up LR, and the flow decoder
+        # (ActNorm DDI + invertible convs) is sensitive to early LR spikes.
+        opt = torch.optim.AdamW(
             self.model_g.parameters(),
             lr=self.hparams.learning_rate,
             betas=self.hparams.betas,
             eps=self.hparams.eps,
         )
+        dim = self.hparams.hidden_channels
+        warmup = max(1, self.hparams.warmup_steps)
+
+        def noam(step: int) -> float:
+            step = max(1, step)
+            # scale relative to the configured LR so learning_rate remains the
+            # effective post-warmup ceiling
+            return min(step ** -0.5, step * warmup ** -1.5) * warmup ** 0.5
+
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, noam)
+        return {"optimizer": opt,
+                "lr_scheduler": {"scheduler": sched, "interval": "step"}}
