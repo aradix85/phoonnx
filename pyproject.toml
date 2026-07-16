@@ -43,6 +43,7 @@ test = [
     "torch",
     "einops>=0.6,<1",  # Mixer-TTS
     "numba>=0.57",     # Mixer-TTS aligner
+    "numpy<2.5",       # numba's supported ceiling
     "transformers",    # Mixer-TTS text encoder
     "librosa",         # Mixer-TTS aligner helpers
     "matplotlib",      # Mixer-TTS aligner helpers (plotting utils)

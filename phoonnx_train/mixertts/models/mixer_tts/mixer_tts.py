@@ -131,13 +131,9 @@ class MixerTTSModel(nn.Module):
 
         # Setup tokenizer
         self.tokenizer = None
-        
-        # self._setup_tokenizer(cfg)
-        # assert self.tokenizer is not None
-
-        # num_tokens = len(self.tokenizer.tokens)
-        # self.tokenizer_pad = self.tokenizer.pad
-        # self.tokenizer_unk = self.tokenizer.oov
+        # the export path masks padding by id; the phoonnx pipeline always
+        # uses padding_idx (0)
+        self.tokenizer_pad = padding_idx
         
         self.padding_idx = padding_idx
 

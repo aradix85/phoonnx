@@ -27,25 +27,6 @@ class DictConfig(object):
         return self.__str__()
 
 
-def get_custom_config(fname):
-    with open(fname, 'r') as stream:
-        config_dict = yaml.load(stream, Loader)
-    config = DictConfig(config_dict)
-    return config
-
-
-def get_basic_config():
-    return get_custom_config('configs/basic.yaml')
-
-
-def get_config(fname):
-    config = get_basic_config()
-    custom_config = get_custom_config(fname)
-
-    config.__dict__.update(custom_config.__dict__)
-    return config
-
-
 def read_lines_from_file(path, encoding='utf-8'):
     lines = []
     with open(path, 'r', encoding=encoding) as f:

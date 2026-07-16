@@ -46,15 +46,80 @@ class MixerTTSModel(pl.LightningModule):
                   symbols_embedding_dim=symbols_embedding_dim,
                   n_speakers=n_speakers, n_emotions=n_emotions)
         self.model = _MixerTTS(**nc)
-        self.model.add_bin_loss = True
-        self.model.bin_loss_scale = bin_loss_scale
+        # binarization loss ramps in via on_train_epoch_start (hard
+        # attention against a still-random soft alignment destabilizes the
+        # aligner); bin_loss_scale is the post-warmup ceiling
+        self.model.add_bin_loss = False
+        self.model.bin_loss_scale = 0.0
+        self._bin_loss_max_scale = bin_loss_scale
         self.train_gan = train_gan
         self.critic = PatchDiscriminator(1, 32) if train_gan else None
         self.tar_len = gan_chunk_len
 
+    def on_train_epoch_start(self):
+        # the vendored model defines this schedule but is a plain nn.Module,
+        # so Lightning never calls its hook — drive it from here
+        import numpy as np
+
+        max_epochs = max(1, self.trainer.max_epochs or 1)
+        start_epoch = int(np.ceil(self.model.bin_loss_start_ratio * max_epochs))
+        if not self.model.add_bin_loss and self.current_epoch >= start_epoch:
+            self.model.add_bin_loss = True
+        if self.model.add_bin_loss:
+            self.model.bin_loss_scale = self._bin_loss_max_scale * min(
+                (self.current_epoch - start_epoch)
+                / self.model.bin_loss_warmup_epochs, 1.0)
+
     # inference / export hook
     def forward(self, x, pace=1.0, speaker=0, emotion=0):
         return self.model.infer(x, pace=pace, speaker=speaker, emotion=emotion)
+
+    def export_onnx(self, output_path, opset_version: int = 15):
+        """Export the ONNX graph the MixerTTSAdapter consumes:
+        text + pace + speaker + emotion + pitch_mul + pitch_add -> mel."""
+        import inspect
+
+        model = self.model.eval()
+
+        class _ExportWrapper(torch.nn.Module):
+            def __init__(self, m):
+                super().__init__()
+                self.m = m
+
+            def forward(self, text, pace, speaker, emotion, pitch_mul,
+                        pitch_add):
+                text_mask = (text != self.m.tokenizer_pad).unsqueeze(2)
+
+                def pitch_transform(pitch, lens, mean, std):
+                    return pitch * pitch_mul + pitch_add
+
+                spect = self.m.infer(
+                    text=text, text_mask=text_mask, pace=pace,
+                    speaker=speaker, emotion=emotion,
+                    pitch_transform=pitch_transform)
+                return spect.transpose(1, 2).to(torch.float)
+
+        wrapper = _ExportWrapper(model).eval()
+        text = torch.randint(1, model.tokenizer_pad + 32, (1, 20),
+                             dtype=torch.long)
+        args = (text,
+                torch.ones(1), torch.zeros(1, dtype=torch.int64),
+                torch.zeros(1, dtype=torch.int64), torch.ones(1),
+                torch.zeros(1))
+        export_kwargs = {}
+        if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+            export_kwargs["dynamo"] = False
+        with torch.no_grad():
+            torch.onnx.export(
+                wrapper, args, str(output_path), verbose=False,
+                opset_version=opset_version,
+                input_names=["text", "pace", "speaker", "emotion",
+                             "pitch_mul", "pitch_add"],
+                output_names=["mel"],
+                dynamic_axes={"text": {0: "batch", 1: "tokens"},
+                              "mel": {0: "batch", 2: "frames"}},
+                **export_kwargs)
+        return output_path
 
     def _generator_metrics(self, batch):
         (text, text_len, mel, mel_len, pitch, energy, speaker, emotion, attn_prior, _), _, _ = batch_to_gpu(batch)

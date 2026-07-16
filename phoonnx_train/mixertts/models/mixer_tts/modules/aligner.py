@@ -100,7 +100,7 @@ class AlignmentEncoder(torch.nn.Module):
 
         self._apply_mask(dist, mask, float("inf"))
 
-        return dist
+        return dist.squeeze(1)  # B x T1 x T2, as get_mean_dist_by_durations expects
 
     @staticmethod
     def get_euclidean_dist(queries_enc, keys_enc):
