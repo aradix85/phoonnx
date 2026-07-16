@@ -51,6 +51,10 @@ train = [
     "setuptools<81",
     "torch>=1.11.0,<2",
 ]
+# extra deps for the ZipVoice training engine (phoonnx_train/engines/zipvoice.py)
+train-zipvoice = [
+    "torchaudio",
+]
 ar = ["epitran"]
 ca = ["epitran"]
 gl = ["pycotovia>=0.1.0"]

@@ -1,10 +1,7 @@
-"""Tests for the ZipVoice training scaffolding.
-
-Covers the three pieces the ZipVoice training engine PR ships: the CFM
-loss, in-context pair construction, and engine registration / the explicit
-NotImplementedError for create_model/export_onnx (see
-phoonnx_train/engines/zipvoice.py for why the backbone itself is out of
-scope). CPU-only, no downloads, no skips.
+"""Tests for the ZipVoice training engine: the CFM objective, in-context
+pair construction, the vendored ZipVoice model (Zipformer text encoder +
+flow-matching decoder), ScaledAdam/Eden wiring, Trainer.fit, and the
+two-graph ONNX export. CPU-only, tiny dims, no downloads, no skips.
 """
 import torch
 import pytest
@@ -184,26 +181,134 @@ def test_zipvoice_engine_quality_presets():
     from phoonnx_train.engines import get_engine
 
     presets = get_engine("zipvoice").quality_presets()
-    assert "base" in presets and "distill" in presets
-    assert presets["distill"]["num_step"] < presets["base"]["num_step"]
+    assert "base" in presets and "low" in presets
+    assert presets["base"] == {}  # upstream ZipVoice defaults
 
 
-def test_zipvoice_engine_create_model_not_implemented():
+def _synthetic_dataset(tmp_path, n_utts=4, sr=24000):
+    """Build a tiny shared-format dataset dir (dataset.jsonl + audio caches)."""
+    import json
+
+    lines = []
+    for i in range(n_utts):
+        audio = torch.sin(torch.linspace(0, 200, sr // 4))  # 0.25 s
+        norm_path = tmp_path / f"utt{i}.norm.pt"
+        spec_path = tmp_path / f"utt{i}.spec.pt"
+        torch.save(audio, norm_path)
+        torch.save(torch.zeros(5, 5), spec_path)  # unused by zipvoice
+        lines.append(json.dumps({
+            "phoneme_ids": [1 + (i + j) % 30 for j in range(8)],
+            "audio_norm_path": str(norm_path),
+            "audio_spec_path": str(spec_path),
+        }))
+    (tmp_path / "dataset.jsonl").write_text("\n".join(lines) + "\n")
+    return tmp_path
+
+
+def _tiny_module(tmp_path):
     from phoonnx_train.engines import get_engine
     from phoonnx_train.engines.base import TrainingEngineConfig
 
     engine = get_engine("zipvoice")
-    with pytest.raises(NotImplementedError, match="ZipVoice"):
-        engine.create_model(TrainingEngineConfig(), dataset_paths=[])
+    cfg = TrainingEngineConfig(num_symbols=32, sample_rate=24000,
+                               extra={"quality": "low", "batch_size": 2,
+                                      "num_workers": 0,
+                                      "validation_split": 0.25})
+    return engine.create_model(cfg, dataset_paths=[tmp_path])
 
 
-def test_zipvoice_engine_export_onnx_not_implemented():
+def test_zipvoice_training_step(tmp_path):
+    module = _tiny_module(_synthetic_dataset(tmp_path))
+    module.setup()
+    batch = next(iter(module.train_dataloader()))
+    loss = module._fm_loss(batch, is_training=True)
+    assert torch.isfinite(loss)
+    loss.backward()
+    grads = [p.grad for p in module.model.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)
+
+
+def test_zipvoice_trainer_fit(tmp_path):
+    import pytorch_lightning as pl
+
+    module = _tiny_module(_synthetic_dataset(tmp_path))
+    trainer = pl.Trainer(fast_dev_run=True, accelerator="cpu", devices=1,
+                         logger=False, enable_checkpointing=False,
+                         enable_progress_bar=False)
+    trainer.fit(module)
+
+
+def test_zipvoice_scaled_adam_and_eden(tmp_path):
+    from phoonnx_train.zipvoice.lr_scheduler import Eden
+    from phoonnx_train.zipvoice.optim import ScaledAdam
+
+    module = _tiny_module(_synthetic_dataset(tmp_path))
+    out = module.configure_optimizers()
+    assert isinstance(out["optimizer"], ScaledAdam)
+    assert isinstance(out["lr_scheduler"]["scheduler"], Eden)
+    module.setup()
+    batch = next(iter(module.train_dataloader()))
+    loss = module._fm_loss(batch, is_training=True)
+    loss.backward()
+    out["optimizer"].step()  # ScaledAdam handles a real step
+    out["lr_scheduler"]["scheduler"].step_batch(1)
+
+
+def test_zipvoice_export_onnx(tmp_path):
+    import json
+
+    import numpy as np
+    import onnxruntime as ort
+    import pytorch_lightning as pl
+
+    module = _tiny_module(_synthetic_dataset(tmp_path))
+    ckpt_path = tmp_path / "tiny.ckpt"
+    trainer = pl.Trainer(max_epochs=0, accelerator="cpu", devices=1,
+                         logger=False, enable_progress_bar=False,
+                         enable_checkpointing=False, num_sanity_val_steps=0)
+    trainer.fit(module)
+    trainer.save_checkpoint(ckpt_path)
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"phoneme_id_map": {"a": 1}}))
+
     from phoonnx_train.engines import get_engine
-    from pathlib import Path
+    out = get_engine("zipvoice").export_onnx(ckpt_path, cfg_path,
+                                             tmp_path / "onnx")
+    assert out.name == "fm_decoder.onnx" and out.exists()
+    text_path = out.parent / "text_encoder.onnx"
+    assert text_path.exists()
 
-    engine = get_engine("zipvoice")
-    with pytest.raises(NotImplementedError, match="ZipVoice"):
-        engine.export_onnx(Path("ckpt.ckpt"), Path("config.json"), Path("."))
+    # run both graphs with the adapter's input contract
+    text_sess = ort.InferenceSession(str(text_path))
+    cond = text_sess.run(None, {
+        "tokens": np.array([[2, 3, 4, 5]], dtype=np.int64),
+        "prompt_tokens": np.array([[1, 2]], dtype=np.int64),
+        "prompt_features_len": np.array(10, dtype=np.int64),
+        "speed": np.array(1.0, dtype=np.float32),
+    })[0]
+    assert cond.ndim == 3 and cond.shape[2] == 100
+
+    fm_sess = ort.InferenceSession(str(out))
+    seq = cond.shape[1]
+    v = fm_sess.run(None, {
+        "t": np.array(0.5, dtype=np.float32),
+        "x": np.random.randn(1, seq, 100).astype(np.float32),
+        "text_condition": cond.astype(np.float32),
+        "speech_condition": np.zeros((1, seq, 100), dtype=np.float32),
+        "guidance_scale": np.array(1.0, dtype=np.float32),
+    })[0]
+    assert v.shape == (1, seq, 100)
+    assert np.isfinite(v).all()
+
+
+def test_vocos_fbank_matches_config():
+    from phoonnx_train.zipvoice.feature import VocosFbank
+
+    fb = VocosFbank()
+    mel = fb.extract(torch.randn(24000), 24000)
+    assert mel.shape[1] == 100
+    assert abs(mel.shape[0] - 24000 / 256) <= 1
 
 
 # ----------------------------------------------------------------------

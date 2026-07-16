@@ -133,76 +133,63 @@ contrasts with the d-vector engines (YourTTS, StyleTTS2).
 
 ## Training
 
-**Status: scaffolding, not a working trainer.** `phoonnx_train --engine zipvoice`
-registers and fails with a clear `NotImplementedError` pointing at the fine-tuning path
-below, instead of silently no-oping or producing a checkpoint that looks trained but
-isn't. Two pieces the eventual full engine needs *are* implemented and unit-tested —
-see below — the missing piece is the Zipformer backbone itself.
+`phoonnx_train --engine zipvoice` trains ZipVoice end-to-end. The upstream
+model and recipe are vendored in `phoonnx_train/zipvoice/` (Apache-2.0):
+the TTSZipformer text encoder + flow-matching decoder (`model.py`,
+`zipformer.py`, `scaling.py`, `solver.py`), the ScaledAdam optimizer and
+Eden schedule (`optim.py`, `lr_scheduler.py`), and the Vocos log-mel
+feature extractor (`feature.py`, 24 kHz / 100 bins / hop 256) — imports
+made package-relative, the `lhotse` manifest pipeline replaced by phoonnx's
+own `dataset.jsonl`.
 
-### Why there's no full engine yet
+### Recipe
 
-Every other phoonnx training engine (`phoonnx_train/engines/vits.py`, …) wraps a
-LightningModule for its architecture, vendored or pip-installed. ZipVoice doesn't fit
-either path cleanly:
+```bash
+# 1. shared preprocessing (any sample rate; audio is resampled to 24 kHz
+#    for feature extraction)
+python -m phoonnx_train.preprocess --language en-US --input-dir data \
+    --output-dir training --sample-rate 24000
 
-- The PyPI package literally named `zipvoice` is **not** k2-fsa's model — installing it
-  (`pip install zipvoice`) pulls in only a two-line `__init__.py`
-  (`warnings.filterwarnings(...)`), no training or model code at all. It is an
-  unrelated placeholder, not a broken or outdated release.
-- The real upstream, [k2-fsa/ZipVoice](https://github.com/k2-fsa/ZipVoice), ships its
-  training recipe as a git-clone-only repo built on `lhotse` (dataset manifests),
-  `piper_phonemize`, and a Zipformer encoder implementation with no independent
-  package boundary from the rest of the recipe. It does **not**, contrary to older
-  Icefall-family recipes, require `k2`/`icefall` themselves — but pulling in `lhotse` +
-  its manifest/webdataset pipeline as a `pyproject.toml` dependency of phoonnx would
-  mean carrying a second, incompatible dataset abstraction alongside
-  `phoonnx_train/preprocess.py`'s own `dataset.jsonl` pipeline, and a git-ref
-  dependency breaks `pip`/`uv` installability and PyPI publishing for phoonnx itself.
-  Vendoring the Zipformer + flow-matching backbone into pure `torch` (no `lhotse`) is a
-  substantial, separate undertaking — larger than the scope of the PR that introduced
-  this scaffolding.
+# 2. train (quality: base = upstream ZipVoice size, low = CI/smoke tier)
+python -m phoonnx_train.train --dataset-dir training --engine zipvoice
 
-Given that, and that **fine-tuning from the released 123M checkpoint** (not training
-from scratch) is the realistic use case, the recommended path today is to fine-tune
-with upstream directly and bring the result back into phoonnx through the existing
-conversion path — not to wait on a phoonnx-native trainer.
+# 3. export the two-graph ONNX contract the adapter consumes
+python -m phoonnx_train.export_onnx --engine zipvoice ...
+```
 
-### What's implemented
+Per training batch (matching upstream `train_zipvoice.py`): sample
+`t ~ U(0,1)` and Gaussian noise, mask a random 70–100% span of each
+utterance as the generation target (the remainder is the speech prompt the
+model in-fills from), drop the text condition for `condition_drop_ratio`
+(default 0.2) of items for classifier-free guidance, and regress the
+straight-line vector field with the loss restricted to target ∩ non-padded
+frames. Optimizer: ScaledAdam (`base_lr` 0.02, `clipping_scale` 2.0) with
+the Eden schedule (`lr_batches` 7500, `lr_epochs` 10) and the Zipformer
+batch-count schedules driven from the global step.
 
-- **`phoonnx_train/zipvoice/cfm.py`** — the conditional flow-matching (CFM) objective
-  ZipVoice trains with (`sample_flow_path`, `cfm_loss`), as a standalone,
-  architecture-agnostic `torch` function: `model(x_t, t, cond) -> v_t`, straight-line
-  (optimal-transport) probability path, optional padding mask. This is the same math as
-  the `fm_decoder` ODE loop in `phoonnx/engines/zipvoice.py`'s adapter, just the
-  training-time counterpart instead of the inference-time integrator.
-- **`phoonnx_train/zipvoice/dataset.py`** — in-context (infilling) pair construction:
-  `build_in_context_pairs()` turns a speaker's utterances into `(reference, target)`
-  chunks, either by splitting a single utterance (`strategy="split"`) or pairing
-  consecutive same-speaker utterances (`strategy="cross"`) — matching how ZipVoice's
-  reference-conditioned objective consumes data, without depending on the actual
-  encoder.
-- **`phoonnx_train/engines/zipvoice.py`** — registers `"zipvoice"` in the training
-  engine registry (`phoonnx_train.engines.get_engine("zipvoice")`,
-  `list_engines()`), with a `quality_presets()` table (`base` / `distill`, mirroring the
-  upstream checkpoint variants) ready for a future full implementation.
-  `create_model()` / `export_onnx()` raise `NotImplementedError` with the fine-tuning
-  path below, rather than a bare/opaque error.
+Fine-tuning from the released 123M checkpoint: convert the upstream
+checkpoint keys with `load_checkpoint` (`--resume-from-checkpoint` accepts
+upstream `{"model": ...}` layouts) and train on your data.
 
-### Fine-tuning from the released checkpoint (recommended path today)
+### Standalone utilities
 
-1. `git clone https://github.com/k2-fsa/ZipVoice` and follow its fine-tuning recipe,
-   initializing from the `k2-fsa/ZipVoice` checkpoint on HuggingFace (not from scratch).
-2. Prepare your fine-tuning data in upstream's `lhotse` manifest format (reference +
-   target text/audio pairs — the same in-context framing
-   `phoonnx_train/zipvoice/dataset.py` models, just in their manifest shape rather than
-   phoonnx's `dataset.jsonl`).
-3. Run upstream's training entry point to produce a fine-tuned checkpoint.
-4. Export to the phoonnx ONNX runtime convention with `scripts/conversion/zipvoice/`
-   (see its `README.md`) — the same `text_encoder` / `fm_decoder` / mel graphs
-   `ZipVoiceAdapter` (`phoonnx/engines/zipvoice.py`) already consumes at inference time.
-5. Point a phoonnx voice config's `engine_params` at the exported graphs (see
-   [The adapter](#the-adapter) above) — no phoonnx-side training code is on the path
-   from a fine-tuned checkpoint to a usable voice.
+- **`phoonnx_train/zipvoice/cfm.py`** — architecture-agnostic CFM objective
+  (`sample_flow_path`, `cfm_loss` with prompt-region masking via
+  `target_region_mask`, `drop_condition` for CFG) — the training-time
+  counterpart of the adapter's `fm_decoder` ODE loop, reusable against any
+  backbone.
+- **`phoonnx_train/zipvoice/dataset.py`** — in-context (infilling) pair
+  construction (`build_in_context_pairs`, split/cross strategies).
+
+### Export
+
+`export_onnx` emits `text_encoder.onnx` (tokens + prompt_tokens +
+prompt_features_len + speed → text_condition) and `fm_decoder.onnx`
+(t, x, text_condition, speech_condition, guidance_scale → v, with
+classifier-free guidance folded into the graph) — the exact contract
+`ZipVoiceAdapter` (`phoonnx/engines/zipvoice.py`) consumes, matching
+upstream `onnx_export.py` (opset 13, scaled-module conversion applied
+before tracing).
 
 ### Downstream config
 
